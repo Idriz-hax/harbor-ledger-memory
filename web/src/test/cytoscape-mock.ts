@@ -32,6 +32,7 @@ type MockElement = {
   removeClass: (...classes: string[]) => void
   animate: (options: { style?: Record<string, unknown>; duration?: number; complete?: () => void }) => void
   removeStyle: (properties: string) => void
+  stop: () => void
 }
 
 const splitClasses = (value: string) => value.split(/\s+/).filter(Boolean)
@@ -108,6 +109,11 @@ export class MockCollection {
     return this
   }
 
+  stop() {
+    cytoscapeMock.stopCalls.push(this.els.map(el => String(el.data.id)))
+    return this
+  }
+
   lock() {
     this.els.forEach(el => { el.locked = true })
     return this
@@ -135,6 +141,7 @@ function wrapEl(el: MockEl): MockElement {
     removeClass: (...classes: string[]) => new MockCollection([el]).removeClass(...classes),
     animate: (options) => new MockCollection([el]).animate(options),
     removeStyle: (properties) => new MockCollection([el]).removeStyle(properties),
+    stop: () => new MockCollection([el]).stop(),
   }
 }
 
@@ -146,6 +153,7 @@ export const cytoscapeMock = {
   zoomCalls: [] as number[],
   animations: [] as MockAnimation[],
   styleRemovals: [] as { ids: string[]; properties: string }[],
+  stopCalls: [] as string[][],
   layoutCalls: [] as Record<string, unknown>[],
   layoutStopCallbacks: [] as (() => void)[],
   fitCalls: 0,
@@ -201,6 +209,7 @@ export const cytoscapeMock = {
     this.zoomCalls = []
     this.animations = []
     this.styleRemovals = []
+    this.stopCalls = []
     this.layoutCalls = []
     this.layoutStopCallbacks = []
     this.fitCalls = 0

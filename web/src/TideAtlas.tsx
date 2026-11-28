@@ -289,7 +289,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const levelDebounceRef = useRef<number | null>(null)
   const initialWholeVaultLayoutRef = useRef(false)
   const suppressViewportHandlingRef = useRef(false)
-  const pulseRef = useRef<{ cancelled: boolean; elements: ReturnType<Core['elements']> | null; timer: number | null } | null>(null)
+  const pulseRef = useRef<{ cancelled: boolean; elements: ReturnType<Core['elements']>[]; timer: number | null } | null>(null)
   const draggingRef = useRef(new Set<string>())
   const restingPositionsRef = useRef<Record<string, { x: number; y: number }>>({})
   const dragSamplesRef = useRef(new Map<string, { x: number; y: number; time: number }[]>())
@@ -580,11 +580,12 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     if (prev) {
       prev.cancelled = true
       if (prev.timer !== null) window.clearTimeout(prev.timer)
-      prev.elements?.stop().removeStyle('opacity border-width')
-      instance.elements().removeStyle('opacity border-width')
-      instance.elements().removeClass('activity-glow activity-read activity-write activity-scan activity-propose activity-default activity-beacon route-trace route-read route-write route-scan route-propose route-default')
+      prev.elements.forEach(elements => {
+        elements.stop().removeStyle('opacity border-width')
+        elements.removeClass('activity-glow activity-read activity-write activity-scan activity-propose activity-default activity-beacon route-trace route-read route-write route-scan route-propose route-default')
+      })
     }
-    const handle = { cancelled: false, elements: routeEdges, timer: null as number | null }
+    const handle = { cancelled: false, elements: [routeNodes, routeEdges], timer: null as number | null }
     pulseRef.current = handle
     const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     const duration = reduced ? 0 : 260
@@ -625,8 +626,10 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     if (prev) {
       prev.cancelled = true
       if (prev.timer !== null) window.clearTimeout(prev.timer)
-      prev.elements?.stop().removeStyle('opacity border-width')
-      coreRef.current?.elements().removeStyle('opacity border-width').removeClass('activity-glow activity-read activity-write activity-scan activity-propose activity-default activity-beacon route-trace route-read route-write route-scan route-propose route-default')
+      prev.elements.forEach(elements => {
+        elements.stop().removeStyle('opacity border-width')
+        elements.removeClass('activity-glow activity-read activity-write activity-scan activity-propose activity-default activity-beacon route-trace route-read route-write route-scan route-propose route-default')
+      })
     }
   }, [])
 

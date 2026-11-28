@@ -548,7 +548,10 @@ describe('TideAtlas controls and viewport', () => {
     rendered.rerender(<TideAtlas events={[{ id: 10, event_type: 'memory_access', created_at: new Date().toISOString(), payload: { path: 'AI/Two.md', action: 'explicit_read' } }]} />)
     await waitFor(() => expect(cytoscapeMock.classesFor('two')).toContain('activity-read'))
     expect(cytoscapeMock.classesFor('one')).not.toContain('activity-read')
-    expect(cytoscapeMock.styleRemovals).toContainEqual(expect.objectContaining({ ids: expect.arrayContaining(['one', 'two', 'lane']), properties: 'opacity border-width' }))
+    expect(cytoscapeMock.styleRemovals).toContainEqual(expect.objectContaining({ ids: expect.arrayContaining(['one', 'two']), properties: 'opacity border-width' }))
+    expect(cytoscapeMock.styleRemovals).toContainEqual({ ids: ['lane'], properties: 'opacity border-width' })
+    expect(cytoscapeMock.stopCalls).toContainEqual(expect.arrayContaining(['one', 'two']))
+    expect(cytoscapeMock.stopCalls).toContainEqual(['lane'])
   })
 
   it('uses stable scope labels without displaying unknown principals', () => {
