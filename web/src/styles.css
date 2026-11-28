@@ -44,22 +44,20 @@ textarea:focus-visible {
 /* --- Graph card / chart canvas --- */
 .tide-atlas {
   isolation: isolate;
-  border-radius: 18px;
+  border-radius: 12px;
   background-color: var(--paper-deep);
   background-image:
     radial-gradient(ellipse at 16% 8%, rgba(74, 112, 119, .17), transparent 34%),
     radial-gradient(ellipse at 86% 84%, rgba(72, 61, 104, .14), transparent 37%),
     radial-gradient(ellipse at 48% 44%, #141d25 0%, #0c1117 72%);
-  box-shadow:
-    inset 0 0 135px rgba(0, 0, 0, .42),
-    0 20px 65px rgba(0, 0, 0, .25);
+  box-shadow: inset 0 0 80px rgba(0, 0, 0, .24);
 }
 .tide-atlas::after {
   content: '';
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: radial-gradient(ellipse at center, transparent 45%, rgba(7, 10, 14, .5) 100%);
+  background: radial-gradient(ellipse at center, transparent 58%, rgba(7, 10, 14, .24) 100%);
   pointer-events: none;
   z-index: 2;
 }
@@ -95,29 +93,27 @@ textarea:focus-visible {
 }
 
 /* --- Atlas masthead and chart chrome --- */
-.atlas-masthead { padding: 4px 2px 8px; }
+.atlas-masthead { padding: 8px 2px 14px; }
 .atlas-title-block { max-width: 760px; }
 .atlas-title-block > .MuiTypography-overline { letter-spacing: .16em; font-family: "IBM Plex Mono", monospace; }
 .atlas-title-block > .MuiTypography-h2 { margin: 3px 0 8px; line-height: .98; letter-spacing: -.035em; }
 .atlas-title-block > .MuiTypography-body1 { max-width: 58ch; line-height: 1.6; }
 .atlas-header-actions { max-width: 100%; justify-content: flex-end; }
-.atlas-controls { padding: 4px; gap: 3px; background: var(--glass-bg); border-color: var(--glass-border); box-shadow: 0 8px 24px rgba(0,0,0,.28); }
-.atlas-controls .MuiIconButton-root { width: 40px; height: 40px; color: var(--text) !important; border-color: var(--glass-border) !important; background: rgba(10,16,22,.78) !important; }
+.atlas-controls { padding: 3px; gap: 2px; background: rgba(10,16,22,.9); border-color: rgba(106,137,156,.2); box-shadow: none; }
+.atlas-controls .MuiIconButton-root { width: 40px; height: 40px; color: var(--text) !important; border-color: transparent !important; background: transparent !important; }
 .atlas-controls .MuiIconButton-root:hover { border-color: var(--accent) !important; background: rgba(230,191,105,.12) !important; }
 .atlas-feature-browser > summary { width: fit-content; color: var(--muted); }
 .atlas-feature-browser[open] > summary { color: var(--accent); }
 
 /* --- Glass-morphism utility panels --- */
 .glass-panel {
-  background: var(--glass-bg);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid var(--glass-border);
-  border-radius: 7px;
+  background: rgba(10, 16, 22, .92);
+  border: 1px solid rgba(106, 137, 156, .2);
+  border-radius: 6px;
 }
 
 /* The queue sits outside the chart so it remains readable at every width. */
-.activity-queue { margin-top: 14px; padding: 20px 24px; border: 1px solid; border-radius: 14px; box-shadow: 0 12px 32px rgba(0,0,0,.12); }
+.activity-queue { margin-top: 18px; padding: 22px 26px; border: 1px solid; border-radius: 10px; box-shadow: none; }
 .activity-queue-heading { display: flex; justify-content: space-between; align-items: end; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .activity-queue-kicker, .activity-queue-count, .activity-queue-marker, .activity-queue-item time { font-family: "IBM Plex Mono", monospace; font-size: 10px; letter-spacing: .08em; opacity: .78; }
 .activity-queue-kicker { color: var(--accent); }
@@ -146,7 +142,7 @@ textarea:focus-visible {
   color: var(--text);
   max-height: min(54%, 360px);
   overflow-y: auto;
-  box-shadow: 0 8px 24px rgba(0,0,0,.28);
+  box-shadow: none;
 }
 .atlas-legend .legend-item {
   display: flex;
