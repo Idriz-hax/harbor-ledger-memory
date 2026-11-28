@@ -94,6 +94,19 @@ textarea:focus-visible {
   z-index: 0;
 }
 
+/* --- Atlas masthead and chart chrome --- */
+.atlas-masthead { padding: 4px 2px 8px; }
+.atlas-title-block { max-width: 760px; }
+.atlas-title-block > .MuiTypography-overline { letter-spacing: .16em; font-family: "IBM Plex Mono", monospace; }
+.atlas-title-block > .MuiTypography-h2 { margin: 3px 0 8px; line-height: .98; letter-spacing: -.035em; }
+.atlas-title-block > .MuiTypography-body1 { max-width: 58ch; line-height: 1.6; }
+.atlas-header-actions { max-width: 100%; justify-content: flex-end; }
+.atlas-controls { padding: 4px; gap: 3px; background: var(--glass-bg); border-color: var(--glass-border); box-shadow: 0 8px 24px rgba(0,0,0,.28); }
+.atlas-controls .MuiIconButton-root { width: 40px; height: 40px; color: var(--text) !important; border-color: var(--glass-border) !important; background: rgba(10,16,22,.78) !important; }
+.atlas-controls .MuiIconButton-root:hover { border-color: var(--accent) !important; background: rgba(230,191,105,.12) !important; }
+.atlas-feature-browser > summary { width: fit-content; color: var(--muted); }
+.atlas-feature-browser[open] > summary { color: var(--accent); }
+
 /* --- Glass-morphism utility panels --- */
 .glass-panel {
   background: var(--glass-bg);
@@ -104,17 +117,19 @@ textarea:focus-visible {
 }
 
 /* The queue sits outside the chart so it remains readable at every width. */
-.activity-queue { margin-top: 14px; padding: 20px 24px; border: 1px solid; border-radius: 14px; }
+.activity-queue { margin-top: 14px; padding: 20px 24px; border: 1px solid; border-radius: 14px; box-shadow: 0 12px 32px rgba(0,0,0,.12); }
 .activity-queue-heading { display: flex; justify-content: space-between; align-items: end; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
-.activity-queue-kicker, .activity-queue-count, .activity-queue-marker, .activity-queue-item time { font-family: "IBM Plex Mono", monospace; font-size: 10px; letter-spacing: .08em; opacity: .7; }
-.activity-queue-heading h3 { margin: 3px 0 0; font: 500 24px/1.1 "Newsreader", Georgia, serif; }
+.activity-queue-kicker, .activity-queue-count, .activity-queue-marker, .activity-queue-item time { font-family: "IBM Plex Mono", monospace; font-size: 10px; letter-spacing: .08em; opacity: .78; }
+.activity-queue-kicker { color: var(--accent); }
+.activity-queue-heading h3 { margin: 4px 0 0; font: 500 28px/1.05 "Newsreader", Georgia, serif; letter-spacing: -.02em; }
+.activity-queue-count { padding: 6px 9px; border: 1px solid var(--line); border-radius: 999px; white-space: nowrap; }
 .activity-queue-list { list-style: none; margin: 0; padding: 0; }
-.activity-queue-item { display: flex; align-items: center; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.activity-queue-item { display: flex; align-items: center; gap: 16px; padding: 15px 0; border-bottom: 1px solid var(--line); }
 .activity-queue-item:last-child { border-bottom: 0; padding-bottom: 0; }
 .activity-queue-marker { color: #34a996; font-weight: 600; }
 .activity-queue-detail { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; flex: 1; min-width: 0; }
-.activity-queue-action { font-size: 13px; font-weight: 600; min-width: 100px; }
-.activity-queue-path { font-family: "IBM Plex Mono", monospace; font-size: 11px; opacity: .75; overflow-wrap: anywhere; }
+.activity-queue-action { font-size: 13px; font-weight: 600; min-width: 110px; color: var(--text); }
+.activity-queue-path { font-family: "IBM Plex Mono", monospace; font-size: 11px; color: var(--text); opacity: .82; overflow-wrap: anywhere; }
 .activity-queue-scope { font-family: "IBM Plex Mono", monospace; font-size: 10px; opacity: .7; white-space: nowrap; }
 .activity-queue-item time { flex-shrink: 0; white-space: nowrap; }
 .activity-queue-empty { margin: 16px 0 0; font-size: 13px; opacity: .7; }
@@ -125,16 +140,19 @@ textarea:focus-visible {
   bottom: 14px;
   left: 14px;
   z-index: 3;
-  padding: 8px 12px;
+  padding: 10px 12px;
   font-family: "IBM Plex Mono", ui-monospace, monospace;
-  font-size: 10px;
-  color: var(--muted);
+  font-size: 11px;
+  color: var(--text);
+  max-height: min(54%, 360px);
+  overflow-y: auto;
+  box-shadow: 0 8px 24px rgba(0,0,0,.28);
 }
 .atlas-legend .legend-item {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-bottom: 3px;
+  gap: 8px;
+  margin-bottom: 5px;
 }
 .atlas-legend .legend-item:last-child { margin-bottom: 0; }
 .atlas-legend .legend-dot {
@@ -212,7 +230,12 @@ textarea:focus-visible {
   .write-actions .write-btn { flex: 1 }
   .write-actions .write-action-error { width: 100% }
   .activity-queue { padding: 16px; }
-  .activity-queue-item { gap: 10px; }
+  .activity-queue-heading { align-items: center; }
+  .activity-queue-heading h3 { font-size: 25px; }
+  .activity-queue-item { gap: 9px; align-items: flex-start; }
+  .activity-queue-detail { gap: 4px 10px; }
+  .activity-queue-action { min-width: 0; }
+  .activity-queue-item time { padding-top: 2px; font-size: 9px; }
 }
 
 @media (max-width: 700px) {
@@ -227,6 +250,12 @@ textarea:focus-visible {
   .app-primary-nav .MuiListItemText-root { min-width: 0; }
   .app-primary-nav .MuiListItemText-primary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   main { max-width: 100%; overflow-x: hidden; }
+  .atlas-masthead { gap: 12px; }
+  .atlas-header-actions { justify-content: flex-start; }
+  .atlas-controls { max-width: calc(100% - 28px); }
+  .atlas-controls .MuiIconButton-root { width: 38px; height: 38px; }
+  .atlas-legend { max-width: min(48%, 220px); max-height: 48%; font-size: 10px; }
+  .tide-atlas > div[style*="right"] { max-width: 45%; text-align: right; }
 }
 
 @media (prefers-reduced-motion: reduce) {

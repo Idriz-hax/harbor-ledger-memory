@@ -692,13 +692,13 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const toScreenY = (y: number) => y * viewport.zoom + viewport.pan.y
 
   return <Box sx={{ width: '100%', maxWidth: 'none', mx: 'auto' }}>
-    <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ md: 'end' }} gap={2} mb={2}>
-      <Box>
+    <Stack className="atlas-masthead" direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ md: 'end' }} gap={2} mb={2}>
+      <Box className="atlas-title-block">
         <Typography variant="overline" color="primary">MEMORY CHART · TIDE ATLAS</Typography>
         <Typography variant="h2" sx={{ fontSize: { xs: '2.2rem', md: '3.2rem' } }}>{view ? `${view.clusters.reduce((sum, c) => sum + c.member_count, 0)} notes charted` : 'Charting…'}</Typography>
         <Typography color="text.secondary">A bounded survey of the local ledger. Zoom in to enter an archive; zoom out to read its coastline.</Typography>
       </Box>
-      <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
+      <Stack className="atlas-header-actions" direction="row" gap={1} flexWrap="wrap" alignItems="center">
         {!publicGraphOnly && traversalError && <Box className="live-indicator" role="status">
           <Box className="live-dot disconnected" />
           <span>RECONNECTING</span>
@@ -715,7 +715,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       <Box ref={container} role="application" tabIndex={0} aria-label="Tide Atlas memory chart. Pan and zoom to explore notes." sx={{ position: 'absolute', inset: 0, cursor: 'grab', '&:active': { cursor: 'grabbing' } }} />
 
       {/* Controls — top-left */}
-       <Stack direction="row" spacing={.5} sx={{ position: 'absolute', top: 14, left: 14, zIndex: 3 }} data-layout-revision={layoutRevision}>
+       <Stack className="atlas-controls glass-panel" direction="row" spacing={.5} sx={{ position: 'absolute', top: 14, left: 14, zIndex: 3 }} data-layout-revision={layoutRevision}>
           <Tooltip title="Zoom in"><IconButton aria-label="Zoom in" onClick={() => zoomBy(1.25)} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><Add sx={{ fontSize: 16 }} /></IconButton></Tooltip>
           <Tooltip title="Zoom out"><IconButton aria-label="Zoom out" onClick={() => zoomBy(.8)} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><Remove sx={{ fontSize: 16 }} /></IconButton></Tooltip>
           <Tooltip title="Rearrange layout"><IconButton aria-label="Rearrange layout" onClick={rearrangeChart} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><Shuffle sx={{ fontSize: 16 }} /></IconButton></Tooltip>
@@ -751,7 +751,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       </Box>
 
      </Paper>
-    <Box component="details" sx={{ mt: 1.5, color: 'text.secondary', fontSize: 13, '& summary': { cursor: 'pointer', py: 1 }, '& ol': { maxHeight: 240, overflowY: 'auto', pl: 3 }, '& button': { color: 'text.primary', background: 'transparent', border: 0, textAlign: 'left', cursor: 'pointer', py: 1, px: 1, overflowWrap: 'anywhere' }, '& button:hover': { textDecoration: 'underline' } }}>
+      <Box component="details" className="atlas-feature-browser" sx={{ mt: 1.5, color: 'text.secondary', fontSize: 13, '& summary': { cursor: 'pointer', py: 1 }, '& ol': { maxHeight: 240, overflowY: 'auto', pl: 3 }, '& button': { color: 'text.primary', background: 'transparent', border: 0, textAlign: 'left', cursor: 'pointer', py: 1, px: 1, overflowWrap: 'anywhere' }, '& button:hover': { textDecoration: 'underline' } }}>
       <summary>Browse map features</summary>
       {!view ? <p>Loading map features…</p> : view.clusters.length === 0 ? <p>No map features available.</p> : <ol>
         {[...view.clusters].sort((a, b) => a.scope.localeCompare(b.scope)).map(cluster => <li key={cluster.id}><button type="button" onClick={() => view.level === 2 ? setSelected(cluster) : void selectCluster(cluster)}>{cluster.label} · {cluster.scope}</button></li>)}

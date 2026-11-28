@@ -56,6 +56,16 @@ describe('TideAtlas controls and viewport', () => {
     expect(screen.queryByText(/^LIVE/)).not.toBeInTheDocument()
   })
 
+  it('renders chart chrome and activity with distinct landmarks', () => {
+    mockAtlas([view(2, null)])
+    render(<TideAtlas events={[]} />)
+    expect(screen.getByText('MEMORY CHART · TIDE ATLAS').closest('.atlas-masthead')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Zoom in' }).closest('.atlas-controls')).toBeInTheDocument()
+    expect(document.querySelector('.atlas-legend')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Recent activity' })).toBeInTheDocument()
+    expect(screen.getByText('No recent activity')).toBeInTheDocument()
+  })
+
   it('shows live activity while a traversal trace is draining', async () => {
     vi.useFakeTimers()
     vi.stubGlobal('EventSource', MockTraversalEventSource)
