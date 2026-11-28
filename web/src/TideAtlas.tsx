@@ -743,7 +743,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       </Stack>
 
       {/* Compass / level indicator — top-right */}
-      <Box sx={{ position: 'absolute', right: 16, top: 16, zIndex: 3, color: 'rgba(233, 243, 242, .5)', fontFamily: '"IBM Plex Mono", monospace', fontSize: 10, letterSpacing: '.1em' }}>N · TIDE ATLAS · {view?.level === 2 ? 'FILES' : 'COAST'}</Box>
+       <Box sx={{ position: 'absolute', right: 16, top: { xs: 62, md: 16 }, zIndex: 3, color: 'rgba(233, 243, 242, .5)', fontFamily: '"IBM Plex Mono", monospace', fontSize: 10, letterSpacing: '.1em' }}>N · TIDE ATLAS · {view?.level === 2 ? 'FILES' : 'COAST'}</Box>
 
       {/* Zoom / bearing count — bottom-center */}
       <Box sx={{ position: 'absolute', bottom: 14, left: '50%', transform: 'translateX(-50%)', zIndex: 3, color: 'rgba(233, 243, 242, .4)', fontFamily: '"IBM Plex Mono", monospace', fontSize: 10 }}>
