@@ -101,16 +101,12 @@ export class MockCollection {
   }
 
   stop() {
+    cytoscapeMock.stopCalls.push(this.els.map(el => String(el.data.id)))
     return this
   }
 
   removeStyle(properties: string) {
     cytoscapeMock.styleRemovals.push({ ids: this.els.map(el => String(el.data.id)), properties })
-    return this
-  }
-
-  stop() {
-    cytoscapeMock.stopCalls.push(this.els.map(el => String(el.data.id)))
     return this
   }
 
