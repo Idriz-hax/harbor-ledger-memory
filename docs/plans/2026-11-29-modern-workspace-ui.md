@@ -31,7 +31,10 @@ server: {
   host: '127.0.0.1', port: 5173, strictPort: true,
   proxy: { '/api': { target: apiTarget, changeOrigin: true }, '/health': { target: apiTarget, changeOrigin: true } },
 },
-preview: { host: '127.0.0.1', port: 4173, strictPort: true },
+preview: {
+  host: '127.0.0.1', port: 4173, strictPort: true,
+  proxy: { '/api': { target: apiTarget, changeOrigin: true }, '/health': { target: apiTarget, changeOrigin: true } },
+},
 ```
 
 - [ ] Document the exact `cd web && npm run dev` and `cd web && npm run build && npm run preview` commands, the two URLs, and that real app data/auth require the existing backend. Do not create a fixture/mock or auth bypass.

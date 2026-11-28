@@ -515,6 +515,24 @@ uv run --env-file .env hlm scan
 uv run --env-file .env hlm query "your search"
 ```
 
+To develop the frontend directly, run the Vite dev server at
+`http://127.0.0.1:5173`:
+
+```sh
+cd web && npm run dev
+```
+
+To build and serve a production preview at `http://127.0.0.1:4173`:
+
+```sh
+cd web && npm run build && npm run preview
+```
+
+Both commands proxy `/api` and `/health` to the configured backend
+(`NEURAL_MEMORY_API_URL`, default `http://127.0.0.1:8765`). Real app data and
+authenticated features require the actual backend to be running; the frontend
+dev server and preview do not provide mock data or bypass authentication.
+
 These CLI commands do not need Node.js or a web build. To serve the UI from the
 checkout, install development dependencies and build it:
 

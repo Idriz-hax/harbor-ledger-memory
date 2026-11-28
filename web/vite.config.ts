@@ -11,6 +11,18 @@ export default defineConfig(({ mode }) => {
     /* The React dev server and local Python API run on different ports. Proxy
        both JSON and EventSource requests so the UI can keep relative URLs. */
     server: {
+      host: '127.0.0.1',
+      port: 5173,
+      strictPort: true,
+      proxy: {
+        '/api': { target: apiTarget, changeOrigin: true },
+        '/health': { target: apiTarget, changeOrigin: true },
+      },
+    },
+    preview: {
+      host: '127.0.0.1',
+      port: 4173,
+      strictPort: true,
       proxy: {
         '/api': { target: apiTarget, changeOrigin: true },
         '/health': { target: apiTarget, changeOrigin: true },
