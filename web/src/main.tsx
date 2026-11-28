@@ -1652,15 +1652,15 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
   const auditLabels: Record<string, string> = { token_created: 'Token created', token_updated: 'Token updated', token_revoked: 'Token revoked', 'vault.mutation.requested': 'Write requested', 'vault.mutation.applied': 'Write applied', 'vault.mutation.rejected': 'Write rejected', 'vault.mutation.failed': 'Write failed' }
   const audit = (activity ?? []).filter(e => Object.prototype.hasOwnProperty.call(auditLabels, e.event_type)).sort ( (a, b) => b.created_at.localeCompare(a.created_at))
 
-  if (history && !approvals) return <section aria-label="Activity history">
-    <Button onClick={onBackToSettings}>Back to Settings</Button>
+  if (history && !approvals) return <section className="activity-history-screen" aria-label="Activity history">
+    <Box className="activity-history-heading"><Box><Typography component="h2" variant="h2" color="text.primary">Audit trail</Typography><Typography variant="body2" color="text.secondary">A dated record of token and vault changes.</Typography></Box><Button onClick={onBackToSettings}>Back to Settings</Button></Box>
     {activityError && <Alert severity="error" action={<Button onClick={() => void loadActivity()}>Retry</Button>}>Activity unavailable — {activityError}</Alert>}
     {!activityError && activity === null && <Typography role="status">Loading activity…</Typography>}
     {activity !== null && audit.length === 0 && <Typography>No activity yet.</Typography>}
-    {audit.map((event, index) => <Box key={event.id}>
-      {(index === 0 || new Date(event.created_at).toDateString() !== new Date(audit[index - 1].created_at).toDateString()) && <Typography component="h2" variant="h3" sx={{ mt: 2 }}>{formatCreated(event.created_at) || 'Date unavailable'}</Typography>}
+    <Box className="activity-history-list">{audit.map((event, index) => <Box key={event.id}>
+      {(index === 0 || new Date(event.created_at).toDateString() !== new Date(audit[index - 1].created_at).toDateString()) && <Typography component="h3" variant="h3" sx={{ mt: 2 }}>{formatCreated(event.created_at) || 'Date unavailable'}</Typography>}
       <AuditEventRow event={event} eventLabel={auditLabels[event.event_type]} />
-    </Box>)}
+    </Box>)}</Box>
   </section>
 
   return (
@@ -1670,7 +1670,7 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
       </Box>
       {!approvals && settingsError && <Alert severity="error" role="alert" action={<Button color="inherit" size="small" aria-label="Retry settings" onClick={() => void loadSettings()} disabled={settingsLoading}>Retry</Button>}>{settingsError}</Alert>}
       {!approvals && settingsLoading && <Typography role="status" variant="body2">Loading settings…</Typography>}
-      {!approvals && <Box component="form" onSubmit={event => { event.preventDefault(); proposeFolder() }} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, flexWrap: 'wrap', p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'background.default' }}>
+       {!approvals && <Box component="form" className="folder-proposal-controls" onSubmit={event => { event.preventDefault(); proposeFolder() }} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, flexWrap: 'wrap', p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'background.default' }}>
         <TextField size="small" label="New folder path" value={newFolderPath} onChange={event => setNewFolderPath(event.target.value)} placeholder="AI/Inbox" inputProps={{ spellCheck: false }} sx={{ flex: '1 1 220px' }} />
         <Button type="submit" variant="contained" size="small" disabled={creatingFolder} aria-busy={creatingFolder}>{creatingFolder ? 'Creating…' : 'Create folder'}</Button>
         {folderCreateError && <Alert severity="error" role="alert" sx={{ flexBasis: '100%', py: 0 }}>{folderCreateError}</Alert>}
@@ -1810,6 +1810,7 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
                 <Box component="header" className="write-card-head" sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
                   <Box component="code" className="write-path" sx={{ fontFamily: '"IBM Plex Mono", monospace', fontSize: 12 }}>{w.path}</Box>
                   <Box component="span" className="write-ops" sx={{ ml: 'auto', display: 'flex', gap: 1 }}>
+                    <Chip size="small" variant="outlined" label="Pending" sx={{ height: 20, fontSize: 10, color: 'text.secondary', borderColor: 'divider' }} />
                     <Chip size="small" label={label(w.operation)} sx={{ height: 20, fontSize: 10 }} />
                     <Chip size="small" variant="outlined" label={label(w.rule_access)} sx={{ height: 20, fontSize: 10 }} />
                   </Box>

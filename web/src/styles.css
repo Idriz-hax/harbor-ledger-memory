@@ -231,6 +231,27 @@ textarea:focus-visible {
 .settings-workspace-layout[data-layout="approvals-full"] .writes-panel { grid-column: auto; }
 .audit-region { grid-column: 2; grid-row: 1; margin-top: 0; border-left: 1px solid var(--line); padding-left: 24px; color: var(--text); position: sticky; top: 24px; }
 
+/* Utility screens: calm, legible surfaces with the same mint/gold language as the shell. */
+.settings-workspace-layout > *, .settings-workspace-layout .writes-panel { min-width: 0; }
+.settings-workspace-layout .token-zone,
+.settings-workspace-layout .memory-state-surface,
+.settings-workspace-layout .trust-summary,
+.settings-workspace-layout .writes-panel { border-radius: 8px; box-shadow: 0 12px 32px rgba(0,0,0,.12); }
+.settings-workspace-layout .memory-state-surface,
+.settings-workspace-layout .trust-summary { border-color: var(--line); }
+.folder-proposal-controls { border-left: 3px solid var(--accent) !important; }
+.write-card { border-radius: 8px !important; border-left: 3px solid var(--signal-mint) !important; }
+.write-card-head { min-width: 0; }
+.write-path { min-width: 0; overflow-wrap: anywhere; }
+.write-ops { flex-wrap: wrap; }
+.write-actions { min-width: 0; }
+.activity-history-screen { min-width: 0; }
+.activity-history-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+.activity-history-heading h2 { margin: 4px 0 6px; font-family: "Newsreader", Georgia, serif; font-size: clamp(1.6rem, 3vw, 2rem); letter-spacing: -.03em; }
+.activity-history-list { max-width: 900px; }
+.activity-history-list h3 { color: var(--accent); font-family: "IBM Plex Mono", monospace; font-size: 12px; letter-spacing: .08em; }
+.activity-history-list .audit-row { border-radius: 6px; }
+
 @media (max-width: 1100px) {
   .settings-workspace-layout { grid-template-columns: 1fr; margin-top: 24px; }
   .audit-region { grid-column: 1; grid-row: auto; position: static; border-left: 0; border-top: 1px solid var(--line); padding: 20px 0 0; }
@@ -251,6 +272,11 @@ textarea:focus-visible {
   .activity-queue-detail { gap: 4px 10px; }
   .activity-queue-action { min-width: 0; }
   .activity-queue-item time { padding-top: 2px; font-size: 9px; }
+  .activity-history-heading { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .activity-history-heading > button { align-self: flex-start; }
+  .activity-history-list { width: 100%; }
+  .write-actions { margin-left: 0 !important; width: 100%; }
+  .write-actions .write-btn { min-height: 44px; }
 }
 
 @media (max-width: 700px) {
