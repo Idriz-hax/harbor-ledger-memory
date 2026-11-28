@@ -224,14 +224,33 @@ describe('TideAtlas controls and viewport', () => {
     Object.defineProperty(document, 'exitFullscreen', { configurable: true, value: exitFullscreen })
     render(<TideAtlas events={[]} />)
     await waitFor(() => expect(screen.getByRole('button', { name: 'Enter fullscreen' })).toBeEnabled())
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('harbor'))
     const chart = document.querySelector('.tide-atlas') as HTMLElement
+    const core = cytoscapeMock.current as unknown as {
+      panValue: { x: number; y: number }
+      zoomValue: number
+      fit: (nodes: unknown, padding: number) => unknown
+    }
+    core.panValue = { x: 27, y: -11 }
+    core.zoomValue = 1.4
+    const fit = vi.fn(() => {
+      core.panValue = { x: 0, y: 0 }
+      core.zoomValue = 0.5
+    })
+    core.fit = fit as unknown as typeof core.fit
     Object.defineProperty(chart, 'requestFullscreen', { configurable: true, value: requestFullscreen })
     fireEvent.click(screen.getByRole('button', { name: 'Enter fullscreen' }))
     await waitFor(() => expect(requestFullscreen).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Exit fullscreen' })).toBeInTheDocument())
+    await waitFor(() => expect(fit).toHaveBeenCalledWith(expect.anything(), 72))
+    expect(core.zoomValue).toBe(0.5)
     fireEvent.click(screen.getByRole('button', { name: 'Exit fullscreen' }))
     await waitFor(() => expect(exitFullscreen).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(cytoscapeMock.resizeCalls).toBe(2))
+    await waitFor(() => {
+      expect(cytoscapeMock.resizeCalls).toBe(2)
+      expect(core.panValue).toEqual({ x: 27, y: -11 })
+      expect(core.zoomValue).toBe(1.4)
+    })
   })
 
   it('leaves fullscreen state unchanged when the browser API is unavailable', async () => {
@@ -240,6 +259,36 @@ describe('TideAtlas controls and viewport', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Enter fullscreen' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Enter fullscreen' }))
     expect(screen.getByRole('button', { name: 'Enter fullscreen' })).toBeInTheDocument()
+  })
+
+  it('cancels a scheduled fullscreen resize when the chart unmounts', async () => {
+    mockAtlas([view(2, null)])
+    let fullscreenElement: Element | null = null
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => fullscreenElement })
+    const requestFullscreen = vi.fn(async function (this: Element) {
+      fullscreenElement = this
+      document.dispatchEvent(new Event('fullscreenchange'))
+    })
+    let frame: FrameRequestCallback | undefined
+    const requestFrame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      frame = callback
+      return 41
+    })
+    const cancelFrame = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined)
+    const rendered = render(<TideAtlas events={[]} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Enter fullscreen' })).toBeEnabled())
+    const chart = document.querySelector('.tide-atlas') as HTMLElement
+    Object.defineProperty(chart, 'requestFullscreen', { configurable: true, value: requestFullscreen })
+    fireEvent.click(screen.getByRole('button', { name: 'Enter fullscreen' }))
+    await waitFor(() => expect(requestFullscreen).toHaveBeenCalledTimes(1))
+
+    rendered.unmount()
+
+    expect(requestFrame).toHaveBeenCalled()
+    expect(cancelFrame).toHaveBeenCalledWith(41)
+    expect(frame).toBeDefined()
+    requestFrame.mockRestore()
+    cancelFrame.mockRestore()
   })
 
   it('does not run a global layout on load', async () => {

@@ -281,6 +281,8 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const viewRef = useRef(view)
   const scopeRef = useRef(scope)
   const viewportRef = useRef(viewport)
+  const fullscreenViewportRef = useRef<ViewState | null>(null)
+  const fullscreenFrameRef = useRef<number | null>(null)
   const requestGenerationRef = useRef(0)
   const rearrangeNonceRef = useRef(0)
   const requestControllerRef = useRef<AbortController | null>(null)
@@ -301,21 +303,6 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const reducedMotionRef = useRef(reducedMotion)
   reducedMotionRef.current = reducedMotion
-
-  const resizeChart = useCallback(() => {
-    coreRef.current?.resize()
-  }, [])
-
-  useEffect(() => {
-    const chart = chartContainer.current
-    if (!chart || typeof document === 'undefined') return
-    const onFullscreenChange = () => {
-      setFullScreen(document.fullscreenElement === chart)
-      window.requestAnimationFrame(resizeChart)
-    }
-    document.addEventListener('fullscreenchange', onFullscreenChange)
-    return () => document.removeEventListener('fullscreenchange', onFullscreenChange)
-  }, [resizeChart])
 
   const loadView = useCallback(async (level: number, nextScope: string | null = scopeRef.current) => {
     const generation = ++requestGenerationRef.current
@@ -383,6 +370,44 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       }
     }, 400)
   }, [loadView])
+
+  useEffect(() => {
+    const chart = chartContainer.current
+    if (!chart || typeof document === 'undefined') return
+    const onFullscreenChange = () => {
+      const entering = document.fullscreenElement === chart
+      setFullScreen(entering)
+      if (fullscreenFrameRef.current !== null) window.cancelAnimationFrame(fullscreenFrameRef.current)
+      fullscreenFrameRef.current = window.requestAnimationFrame(() => {
+        fullscreenFrameRef.current = null
+        if (chartContainer.current !== chart) return
+        const instance = coreRef.current
+        instance?.resize()
+        if (!instance) return
+        if (entering && !fullscreenViewportRef.current) {
+          fullscreenViewportRef.current = { pan: instance.pan(), zoom: instance.zoom() }
+          suppressViewportHandlingRef.current = true
+          instance.fit(instance.nodes(), 72)
+          syncViewport()
+          suppressViewportHandlingRef.current = false
+        } else if (!entering && fullscreenViewportRef.current) {
+          const previous = fullscreenViewportRef.current
+          fullscreenViewportRef.current = null
+          suppressViewportHandlingRef.current = true
+          instance.pan(previous.pan)
+          instance.zoom(previous.zoom)
+          syncViewport()
+          suppressViewportHandlingRef.current = false
+        }
+      })
+    }
+    document.addEventListener('fullscreenchange', onFullscreenChange)
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange)
+      if (fullscreenFrameRef.current !== null) window.cancelAnimationFrame(fullscreenFrameRef.current)
+      fullscreenFrameRef.current = null
+    }
+  }, [syncViewport])
 
   /* Create the core exactly once. */
   useEffect(() => {
