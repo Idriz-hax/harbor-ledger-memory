@@ -483,6 +483,16 @@ describe('App shell semantics', () => {
     const settingsLevels = [...document.querySelectorAll('h1, h2, h3, h4, h5, h6')].map(node => Number(node.tagName.slice(1)))
     expect(settingsLevels.every((level, index) => index === 0 || level <= settingsLevels[index - 1] + 1)).toBe(true)
   })
+
+  it('preserves an accessible activity connection status in the shell', async () => {
+    vi.stubGlobal('EventSource', MockEventSource)
+    mockApi(appResponses())
+    render(<App />)
+    expect(await screen.findByText('reconnecting')).toBeInTheDocument()
+    await waitFor(() => expect(MockEventSource.instances.length).toBeGreaterThan(0))
+    act(() => MockEventSource.instances.at(-1)?.onopen?.())
+    expect(await screen.findByText('activity connected')).toBeInTheDocument()
+  })
 })
 
 describe('App · automatic local UI session', () => {

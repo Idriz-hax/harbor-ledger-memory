@@ -335,26 +335,26 @@ export function App() {
           ? <Alert severity="error" role="alert" action={<Button color="inherit" onClick={loadUiMode}>Retry</Button>}>Unable to load the application mode. {uiModeError}</Alert>
           : <Typography color="text.secondary">Loading application…</Typography>}
       </Box> :
-      <Box className="app-shell" sx={{ display: 'flex', minHeight: '100vh', background: 'transparent' }}>
-        <Box component="aside" className="app-sidebar" sx={{ width: 252, flexShrink: 0, p: 3, borderRight: 1, borderColor: 'divider', bgcolor: 'background.paper', display: 'flex', flexDirection: 'column', gap: 1 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, pb: 3, mb: 2, borderBottom: 1, borderColor: 'divider' }}>
-            <Box component="span" aria-hidden sx={{ display: 'grid', width: 38, height: 38, placeItems: 'center', borderRadius: '50%', border: 1, borderColor: 'secondary.main', color: 'secondary.main', fontSize: 17 }}>✦</Box>
+      <Box className="app-shell">
+        <Box component="aside" className="app-sidebar">
+          <Box className="app-brand">
+            <Box component="span" aria-hidden className="app-brand-mark">✦</Box>
             <Box>
-              <Typography sx={{ fontWeight: 700, fontSize: 13, letterSpacing: '.12em' }}>HARBOR LEDGER</Typography>
-              <Typography variant="caption" color="text.secondary" sx={{ fontFamily: '"IBM Plex Mono", monospace', letterSpacing: '.12em' }}>MEMORY SERVICE</Typography>
+              <Typography className="app-brand-name">HARBOR LEDGER</Typography>
+              <Typography variant="caption" color="text.secondary" className="app-brand-caption">MEMORY SERVICE</Typography>
             </Box>
           </Box>
           <nav className="app-primary-nav" aria-label="Primary navigation">
             <List disablePadding>
               {(publicGraphOnly ? ['graph'] as Screen[] : ['graph', 'approvals', 'settings'] as Screen[]).map((item, index) => (
-                <ListItem key={item} disablePadding sx={{ mb: 1 }}>
+                <ListItem key={item} disablePadding className="app-nav-item">
                   <ListItemButton
                     selected={screen === item || (item === 'settings' && screen === 'activity-history')}
                     onClick={() => setScreen(item)}
                     aria-label={`${SCREEN_META[item].label} — ${SCREEN_META[item].description}`}
                     aria-current={screen === item || (item === 'settings' && screen === 'activity-history') ? 'page' : undefined}
                     title={SCREEN_META[item].label}
-                    sx={{ minHeight: 52, gap: 1.5 }}
+                    className="app-nav-link"
                   >
                     <ListItemText primary={<Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>{SCREEN_META[item].label}{item === 'approvals' && pendingApprovals > 0 && <Chip size="small" color="secondary" label={pendingApprovals} aria-label={`${pendingApprovals} pending approvals`} sx={{ height: 20, minWidth: 20, fontSize: 11 }} />}</Box>} primaryTypographyProps={{ component: 'div', variant: 'subtitle2', fontWeight: 600 }} />
                   </ListItemButton>
@@ -362,12 +362,12 @@ export function App() {
               ))}
             </List>
           </nav>
-          {!publicGraphOnly && <Box sx={{ mt: 'auto', pt: 2, borderTop: 1, borderColor: 'divider', display: 'flex', alignItems: 'center', gap: 1, color: 'text.secondary', fontSize: 12 }}>
+          {!publicGraphOnly && <Box className="app-connection">
             <Box component="span" aria-hidden sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: connected ? 'success.main' : 'error.main', display: 'inline-block', flexShrink: 0 }} />
             <span>{connected ? 'activity connected' : 'reconnecting'}</span>
           </Box>}
         </Box>
-        <Box component="main" sx={{ flexGrow: 1, width: '100%', minWidth: 0, p: { xs: 2, sm: 3, md: 4 }, display: 'flex', flexDirection: 'column', gap: 2, maxWidth: 'none' }}>
+        <Box component="main" className="app-main">
           <Box component="header" sx={{ mb: 1 }}>
             <Typography variant="overline" color="text.secondary" sx={{ display: 'block', mb: 1 }}>LOCAL · PRIVATE · AUDITABLE MEMORY</Typography>
             <Typography variant="h1" sx={{ fontSize: { xs: '2.2rem', md: '3.2rem' } }}>{SCREEN_META[screen].label}</Typography>
