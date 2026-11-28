@@ -7,6 +7,7 @@ import { activityColors, type ActivityKind } from './appTheme'
 import { MAX_ZOOM, MIN_ZOOM, viewLevelForZoom, type GraphView, type GraphCluster } from './graphView'
 import { buildCoastalPlacement, clearPositionOverrides, isIndexPath, loadPositionOverrides, savePositionOverride, settleOneHop, type Island } from './coastalLayout'
 import { LiveTraversalController, type LiveTraversalEvent } from './liveTraversal'
+import { useToast } from './ToastProvider'
 
 type ViewState = { pan: { x: number; y: number }; zoom: number }
 
@@ -21,7 +22,7 @@ const eventToKind = (eventType: string, action?: unknown): ActivityKind => {
   return 'default'
 }
 
-const folderPalette = ['#59d9b1', '#6d9cff', '#bd7cff', '#ff8a70', '#e6bf69', '#45c2d9', '#e98fb4', '#a7d46f'] as const
+const folderPalette = ['#167b6d', '#356f9b', '#875b95', '#b65b37', '#b77a22', '#2f858d', '#a14f6a', '#668b37'] as const
 
 export const topLevelFolder = (scope: string) => scope.split('/').filter(Boolean)[0] || '(root)'
 
@@ -68,7 +69,7 @@ const computeStyles = (): StylesheetJson => [
     'background-color': 'data(color)',
     'border-color': 'data(color)',
     'border-width': '1.5',
-    color: '#c8d8d6',
+    color: '#34413d',
     'font-family': '"IBM Plex Sans", sans-serif',
     'font-size': '9',
     width: '14',
@@ -96,7 +97,7 @@ const computeStyles = (): StylesheetJson => [
   }},
   { selector: 'node:selected', style: {
     'border-width': '3',
-    'border-color': '#e6bf69',
+    'border-color': '#b77a22',
     'text-opacity': 1,
     'min-zoomed-font-size': 0,
     'font-weight': 'bold',
@@ -104,7 +105,7 @@ const computeStyles = (): StylesheetJson => [
     'z-index': 99,
   }},
   { selector: 'node:active', style: {
-    'border-color': '#e6bf69',
+    'border-color': '#b77a22',
     'border-width': '2.5',
   }},
   { selector: 'edge', style: {
@@ -160,7 +161,7 @@ const computeStyles = (): StylesheetJson => [
     'line-dash-pattern': [8, 5],
   }})),
   { selector: 'node.activity-beacon', style: {
-    'border-color': '#e6bf69',
+    'border-color': '#b77a22',
     'border-width': '3',
     'z-index': 115,
   }},
@@ -246,6 +247,7 @@ const islandsFromFinalPositions = (instance: Core, islands: Island[]): Island[] 
 })
 
 export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { events: Activity[]; onRefresh?: () => void; publicGraphOnly?: boolean }) {
+  const { notify } = useToast()
   const container = useRef<HTMLDivElement>(null)
   const chartContainer = useRef<HTMLDivElement>(null)
   const coreRef = useRef<Core | null>(null)
@@ -678,9 +680,10 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       await api('/api/v1/scan', { method: 'POST' })
       const status = await api<{ indexed_notes?: number; diagnostics?: number }>('/api/v1/status')
       setRescanSuccess({ notes: status.indexed_notes ?? 0, diagnostics: status.diagnostics ?? 0 })
+      notify({ message: 'Memory chart refreshed', severity: 'success' })
       onRefresh?.()
       await loadView(viewRef.current?.level ?? 2, scopeRef.current)
-    } catch (e) { setError(e instanceof Error ? e.message : 'rescan failed') }
+    } catch (e) { setError(e instanceof Error ? e.message : 'rescan failed'); notify({ message: 'Chart rescan failed', severity: 'error' }) }
     finally { setScanning(false) }
   }
   const chartGeneration = (currentView: GraphView) => currentView.generation ?? `${currentView.level}:${currentView.scope ?? 'vault'}`
@@ -701,6 +704,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     restingPositionsRef.current = { ...restingPositionsRef.current, ...placement.positions }
     setIslands(islandsFromFinalPositions(instance, placement.islands))
     setLayoutRevision(revision => revision + 1)
+    notify({ message: 'Chart layout rearranged', severity: 'success' })
   }
   const resetChartLayout = () => {
     const instance = coreRef.current
@@ -718,6 +722,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     instance.fit(instance.nodes(), 72)
     syncViewport()
     suppressViewportHandlingRef.current = false
+    notify({ message: 'Chart layout reset', severity: 'success' })
   }
   const toggleFullscreen = async () => {
     const chart = chartContainer.current
@@ -741,7 +746,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const toScreenX = (x: number) => x * viewport.zoom + viewport.pan.x
   const toScreenY = (y: number) => y * viewport.zoom + viewport.pan.y
 
-  return <Box sx={{ width: '100%', maxWidth: 'none', mx: 'auto' }}>
+  return <Box className="atlas-workspace" component="section" aria-label="Memory chart workspace" sx={{ width: '100%', maxWidth: 'none', mx: 'auto' }}>
     <Stack className="atlas-masthead" direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ md: 'end' }} gap={2} mb={2}>
       <Box className="atlas-title-block">
         <Typography variant="overline" color="primary">MEMORY CHART · TIDE ATLAS</Typography>
@@ -760,12 +765,12 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       </Stack>
     </Stack>
     {error && <Box sx={{ mb: 1, p: 1.5, borderRadius: 6, background: 'rgba(240, 128, 114, .1)', border: '1px solid rgba(240, 128, 114, .3)', color: '#f08072', fontSize: 13, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span>{error}</span><Button size="small" onClick={() => loadView(view?.level ?? 2, scope)} sx={{ color: '#f08072', fontSize: 12 }}>Retry</Button></Box>}
-     <Paper ref={chartContainer} className="tide-atlas" sx={{ position: fullScreen ? 'fixed' : 'relative', inset: fullScreen ? 0 : undefined, zIndex: fullScreen ? 1200 : undefined, height: chartHeight, overflow: 'hidden', bgcolor: 'transparent', border: '1px solid rgba(118, 163, 174, .15)' }}>
+      <Paper ref={chartContainer} className="tide-atlas" sx={{ position: fullScreen ? 'fixed' : 'relative', inset: fullScreen ? 0 : undefined, zIndex: fullScreen ? 1200 : undefined, height: chartHeight, overflow: 'hidden', bgcolor: 'transparent', border: '1px solid rgba(118, 163, 174, .15)' }}>
       {/* Cytoscape graph */}
       <Box ref={container} role="application" tabIndex={0} aria-label="Tide Atlas memory chart. Pan and zoom to explore notes." sx={{ position: 'absolute', inset: 0, cursor: 'grab', '&:active': { cursor: 'grabbing' } }} />
 
       {/* Controls — top-left */}
-       <Stack className="atlas-controls glass-panel" direction="row" spacing={.5} sx={{ position: 'absolute', top: 14, left: 14, zIndex: 3 }} data-layout-revision={layoutRevision}>
+        <Stack className="atlas-controls glass-panel" component="nav" aria-label="Chart controls" direction="row" spacing={.5} sx={{ position: 'absolute', top: 14, left: 14, zIndex: 3 }} data-layout-revision={layoutRevision}>
           <Tooltip title="Zoom in"><IconButton aria-label="Zoom in" onClick={() => zoomBy(1.25)} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><Add sx={{ fontSize: 16 }} /></IconButton></Tooltip>
           <Tooltip title="Zoom out"><IconButton aria-label="Zoom out" onClick={() => zoomBy(.8)} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><Remove sx={{ fontSize: 16 }} /></IconButton></Tooltip>
           <Tooltip title="Rearrange layout"><IconButton aria-label="Rearrange layout" onClick={rearrangeChart} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><Shuffle sx={{ fontSize: 16 }} /></IconButton></Tooltip>
@@ -819,7 +824,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     </Box>}
 
     {/* Node detail drawer */}
-    <Drawer anchor={small ? 'bottom' : 'right'} open={Boolean(selected)} onClose={() => setSelected(null)} PaperProps={{ sx: { p: 3, width: small ? '100%' : 360, background: 'rgba(12, 18, 24, .92)', backdropFilter: 'blur(15px)', borderLeft: small ? 0 : '1px solid rgba(106, 137, 156, .2)' } }}>
+    <Drawer anchor={small ? 'bottom' : 'right'} open={Boolean(selected)} onClose={() => setSelected(null)} PaperProps={{ sx: { p: 3, width: small ? '100%' : 360, maxHeight: small ? '70vh' : '100%', background: '#fffefa', borderLeft: small ? 0 : '1px solid #d9d3c7', borderTop: small ? '1px solid #d9d3c7' : 0 } }}>
       {selected && <Box component="section" aria-label="Selected chart feature">
         <Stack direction="row" justifyContent="space-between" alignItems="start">
           <Box>
@@ -830,7 +835,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
         </Stack>
         <Typography sx={{ mt: 2 }} color="text.secondary">{selected.member_count} {selected.member_count === 1 ? 'note' : 'notes'} in this bearing.</Typography>
         <Typography variant="body2" sx={{ mt: 1, fontFamily: '"IBM Plex Mono", monospace', overflowWrap: 'anywhere', color: 'text.secondary' }}>{selected.scope}</Typography>
-        {view?.level !== 2 && <Button fullWidth sx={{ mt: 3, color: '#0b1117', background: '#e6bf69', fontWeight: 600, '&:hover': { background: '#d4ad55' } }} variant="contained" onClick={() => selectCluster(selected)}>Enter archive</Button>}
+        {view?.level !== 2 && <Button fullWidth sx={{ mt: 3, color: '#fffefa', background: '#167b6d', fontWeight: 600, '&:hover': { background: '#11685c' } }} variant="contained" onClick={() => selectCluster(selected)}>Enter archive</Button>}
       </Box>}
     </Drawer>
   </Box>

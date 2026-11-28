@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, RenderResult } from '@testing-
 import userEvent from '@testing-library/user-event'
 import { Graph, PULSE_MS } from '../main'
 import { cytoscapeMock } from '../test/cytoscape-mock'
+import { ToastProvider } from '../ToastProvider'
 
 const STATUS_BODY = {
   indexed_notes: 2,
@@ -124,6 +125,67 @@ describe('Graph', () => {
       name: 'preset',
       padding: 92,
     })
+  })
+
+  it('announces chart layout save/reset and note pin/unpin outcomes', async () => {
+    mockGraph({ nodes: [{ path: 'A.md', title: 'Alpha', isolated: true }], edges: [], generation: 1 })
+    render(<ToastProvider><Graph events={[]} /></ToastProvider>)
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('A.md'))
+    const user = userEvent.setup()
+    const dismiss = async () => {
+      await user.click(screen.getByRole('button', { name: 'Close notification' }))
+    }
+
+    await user.click(screen.getByRole('button', { name: /save chart/i }))
+    expect(await screen.findByText('Chart layout saved')).toBeInTheDocument()
+    expect(screen.getByText('Map layout saved on this device.')).toBeInTheDocument()
+    await dismiss()
+
+    await user.click(screen.getByRole('button', { name: /reset chart/i }))
+    expect(await screen.findByText('Chart layout reset')).toBeInTheDocument()
+    expect(screen.getByText('Saved map layout cleared. Refresh to reflow the map.')).toBeInTheDocument()
+    await dismiss()
+
+    fireEvent.keyDown(screen.getByRole('application'), { key: 'ArrowRight' })
+    await user.click(screen.getByRole('button', { name: 'pin' }))
+    expect(await screen.findByText('Note pinned')).toBeInTheDocument()
+    await dismiss()
+    await user.click(screen.getByRole('button', { name: 'unpin' }))
+    expect(await screen.findByText('Note unpinned')).toBeInTheDocument()
+  })
+
+  it('reports storage failures for chart save, reset, and pin without losing inline chart status', async () => {
+    mockGraph({ nodes: [{ path: 'A.md', title: 'Alpha', isolated: true }], edges: [], generation: 1 })
+    render(<ToastProvider><Graph events={[]} /></ToastProvider>)
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('A.md'))
+    const user = userEvent.setup()
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage unavailable') })
+    await user.click(screen.getByRole('button', { name: /save chart/i }))
+    expect(await screen.findByText('Chart layout could not be saved')).toBeInTheDocument()
+    expect(screen.getByText('Map layout saved on this device.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close notification' }))
+
+    fireEvent.keyDown(screen.getByRole('application'), { key: 'ArrowRight' })
+    await user.click(screen.getByRole('button', { name: 'pin' }))
+    expect(await screen.findByText('Note pinned for this session, but the pin could not be saved')).toBeInTheDocument()
+    expect(cytoscapeMock.classesFor('A.md')).toContain('pinned')
+    await user.click(screen.getByRole('button', { name: 'Close notification' }))
+
+    const removeItem = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('storage unavailable') })
+    await user.click(screen.getByRole('button', { name: /reset chart/i }))
+    expect(await screen.findByText('Chart layout reset for this session, but saved layout could not be cleared')).toBeInTheDocument()
+    await waitFor(() => expect(cytoscapeMock.classesFor('A.md')).not.toContain('pinned'))
+    await user.click(screen.getByRole('button', { name: 'Close notification' }))
+
+    await user.click(screen.getByRole('button', { name: 'pin' }))
+    expect(await screen.findByText('Note pinned for this session, but the pin could not be saved')).toBeInTheDocument()
+    expect(cytoscapeMock.classesFor('A.md')).toContain('pinned')
+    await user.click(screen.getByRole('button', { name: 'Close notification' }))
+    await user.click(screen.getByRole('button', { name: 'unpin' }))
+    expect(await screen.findByText('Note unpinned for this session, but the unpin could not be saved')).toBeInTheDocument()
+    expect(cytoscapeMock.classesFor('A.md')).not.toContain('pinned')
+    setItem.mockRestore()
+    removeItem.mockRestore()
   })
 
   it('refreshes the graph snapshot after a scan event', async () => {

@@ -1,52 +1,22 @@
-/* Harbor Ledger — deep-sea nautical dark theme.
-   The app shell is MUI; this file carries the Cytoscape renderer surface,
-   the graph-card organic gradient treatment, glass-morphism panels,
-   and the Settings workspace grid. */
-
+/* Technical Broadsheet workspace. */
 :root {
   font-family: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  color: #e9f3f2;
-  background: #0b1117;
-  --ink: #0b1117;
-  --paper: #121a22;
-  --paper-deep: #0c1117;
-  --text: #e9f3f2;
-  --muted: #879ba3;
-  --accent: #e6bf69;
-  --signal-mint: #75d5c0;
-  --coral: #f08072;
-  --line: rgba(118, 163, 174, .20);
-  --glass-bg: rgba(10, 16, 22, .82);
-  --glass-border: rgba(106, 137, 156, .26);
+  color: #202c2b;
+  background: #f4f1e9;
+  --ink: #202c2b;
+  --paper: #fffefa;
+  --paper-deep: #fbfaf6;
+  --text: #202c2b;
+  --muted: #65716d;
+  --accent: #167b6d;
+  --amber: #b77a22;
+  --coral: #a54132;
+  --line: #d9d3c7;
 }
-
-/* --- Signal Atlas application shell --- */
-.app-shell { display: flex; min-height: 100vh; background: transparent; }
-.app-sidebar { width: 224px; flex: 0 0 224px; padding: 22px 16px; border-right: 1px solid var(--line); background: rgba(12,17,23,.82); display: flex; flex-direction: column; gap: 8px; }
-.app-brand { display: flex; align-items: center; gap: 12px; padding: 0 4px 20px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
-.app-brand-mark { display: grid; width: 36px; height: 36px; place-items: center; border-radius: 50%; border: 1px solid var(--signal-mint); color: var(--signal-mint); font-size: 17px; }
-.app-brand-name { font-weight: 700 !important; font-size: 12px !important; letter-spacing: .11em !important; }
-.app-brand-caption { font-family: "IBM Plex Mono", monospace !important; letter-spacing: .1em !important; font-size: 9px !important; }
-.app-nav-item { margin-bottom: 5px; }
-.app-primary-nav .app-nav-link { min-height: 48px; gap: 12px; padding: 0 14px; border-radius: 8px; color: var(--muted); transition: color .18s ease, background-color .18s ease; }
-.app-primary-nav .app-nav-link:hover { color: var(--text); background: rgba(117,213,192,.08); }
-.app-primary-nav .app-nav-link.Mui-selected { color: var(--text); background: rgba(117,213,192,.13); box-shadow: inset 3px 0 var(--signal-mint); }
-.app-primary-nav .app-nav-link.Mui-selected:hover { background: rgba(117,213,192,.17); }
-.app-connection { margin-top: auto; padding: 15px 4px 0; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 9px; color: var(--muted); font: 11px "IBM Plex Mono", monospace; }
-.app-main { flex: 1; width: 100%; min-width: 0; padding: 32px clamp(20px, 4vw, 56px); display: flex; flex-direction: column; gap: 16px; max-width: none; }
-.app-main > header { margin-bottom: 4px; }
-.app-main > header .MuiTypography-overline { letter-spacing: .14em; }
-.app-main > header .MuiTypography-h1 { font-family: "Newsreader", Georgia, serif; letter-spacing: -.035em; }
 
 * { box-sizing: border-box; }
 html, body, #root { min-height: 100%; }
-body {
-  margin: 0;
-  background:
-    radial-gradient(ellipse at 88% -8%, rgba(66, 94, 123, .30), transparent 38%),
-    radial-gradient(ellipse at 14% 104%, rgba(24, 105, 91, .18), transparent 40%),
-    #0b1117;
-}
+body { margin: 0; background: #f4f1e9; }
 button, input, select { font: inherit; }
 :focus-visible,
 .MuiButtonBase-root:focus-visible,
@@ -55,253 +25,173 @@ a:focus-visible,
 select:focus-visible,
 input:focus-visible,
 textarea:focus-visible {
-  outline: 3px solid #f2d27b !important;
+  outline: 3px solid #a66b13 !important;
   outline-offset: 3px;
-  box-shadow: 0 0 0 1px #0b1117, 0 0 0 5px rgba(242, 210, 123, .35);
+  box-shadow: 0 0 0 1px #fffefa, 0 0 0 5px rgba(166, 107, 19, .22);
 }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
-/* --- Graph card / chart canvas --- */
-.tide-atlas {
-  isolation: isolate;
-  border-radius: 12px;
-  background-color: var(--paper-deep);
-  background-image:
-    radial-gradient(ellipse at 16% 8%, rgba(74, 112, 119, .17), transparent 34%),
-    radial-gradient(ellipse at 86% 84%, rgba(72, 61, 104, .14), transparent 37%),
-    radial-gradient(ellipse at 48% 44%, #141d25 0%, #0c1117 72%);
-  box-shadow: inset 0 0 80px rgba(0, 0, 0, .24);
-}
-.tide-atlas::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: radial-gradient(ellipse at center, transparent 58%, rgba(7, 10, 14, .24) 100%);
-  pointer-events: none;
-  z-index: 2;
-}
-.tide-atlas .atlas-grid {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  display: none;
-}
-.tide-atlas > div[role="application"] { z-index: 1; }
-.atlas-topography {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  overflow: hidden;
-  pointer-events: none;
-  display: none;
-}
-.atlas-topography path {
-  fill: none;
-  stroke: rgba(88, 191, 171, .16);
-  stroke-width: .8;
-  vector-effect: non-scaling-stroke;
-}
-.tide-atlas::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: radial-gradient(circle at 20% 30%, rgba(48, 125, 122, .02), transparent 35%);
-  z-index: 0;
-}
+/* Global shell and navigation */
+.workspace-frame { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100vh; }
+.app-sidebar { min-height: 76px; padding: 12px clamp(16px, 4vw, 56px); border-bottom: 1px solid var(--line); background: #eeebe3; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 28px; }
+.app-brand { display: flex; align-items: center; gap: 12px; padding: 0 4px; }
+.app-brand-mark { display: grid; width: 36px; height: 36px; place-items: center; border: 1px solid var(--accent); color: var(--accent); font-size: 17px; }
+.app-brand-name { font-weight: 700 !important; font-size: 12px !important; letter-spacing: .11em !important; }
+.app-brand-caption { font-family: "IBM Plex Mono", monospace !important; letter-spacing: .1em !important; font-size: 9px !important; }
+.app-primary-nav { min-width: 0; }
+.app-primary-nav ul { display: flex; gap: 8px; justify-content: center; }
+.app-nav-item { width: auto; margin: 0 4px 0 0; }
+.app-primary-nav .app-nav-link { min-height: 42px; gap: 12px; padding: 0 16px; border-radius: 2px; color: var(--muted); transition: color .18s ease, background-color .18s ease; }
+.app-primary-nav .app-nav-link:hover { color: var(--text); background: rgba(22, 123, 109, .07); }
+.app-primary-nav .app-nav-link.Mui-selected { color: var(--text); background: rgba(22, 123, 109, .09); box-shadow: inset 3px 0 var(--accent); }
+.app-primary-nav .app-nav-link.Mui-selected:hover { background: rgba(22, 123, 109, .13); }
+.app-connection { display: none; }
+.app-main { flex: 1; width: 100%; min-width: 0; max-width: 1600px; margin-inline: auto; padding: 34px clamp(20px, 4vw, 56px); display: flex; flex-direction: column; gap: 16px; }
+.app-main > header { margin-bottom: 4px; border-bottom: 1px solid var(--line); padding-bottom: 18px; }
+.app-main > header .MuiTypography-overline { letter-spacing: .14em; }
+.app-main > header .MuiTypography-h1 { font-family: "Newsreader", Georgia, serif; font-size: clamp(2.3rem, 5vw, 3.4rem); letter-spacing: -.035em; line-height: 1; }
+.workspace-pagehead { display: flex; align-items: end; justify-content: space-between; gap: 24px; }
+.workspace-page-meta { display: flex; align-items: center; gap: 9px; color: var(--muted); font: 11px "IBM Plex Mono", monospace; white-space: nowrap; padding-bottom: 8px; }
+.status-mark { width: 8px; height: 8px; border-radius: 50%; background: #a66b13; }
+.status-mark.is-live { background: var(--accent); }
 
-/* --- Atlas masthead and chart chrome --- */
+/* Atlas masthead, canvas, controls and activity */
+.tide-atlas, .graph-card { isolation: isolate; background: var(--paper-deep) !important; border: 1px solid var(--line) !important; border-radius: 2px !important; box-shadow: none !important; }
+.tide-atlas::before, .tide-atlas::after { display: none; }
+.tide-atlas .atlas-grid, .atlas-topography { display: none; }
+.atlas-topography { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+.atlas-topography path { fill: none; stroke: rgba(22, 123, 109, .16); stroke-width: .8; vector-effect: non-scaling-stroke; }
+.tide-atlas > div[role="application"] { z-index: 1; inset: 58px 0 0 !important; }
 .atlas-masthead { padding: 8px 2px 14px; }
 .atlas-title-block { max-width: 760px; }
 .atlas-title-block > .MuiTypography-overline { letter-spacing: .16em; font-family: "IBM Plex Mono", monospace; }
 .atlas-title-block > .MuiTypography-h2 { margin: 3px 0 8px; line-height: .98; letter-spacing: -.035em; }
 .atlas-title-block > .MuiTypography-body1 { max-width: 58ch; line-height: 1.6; }
 .atlas-header-actions { max-width: 100%; justify-content: flex-end; }
-.atlas-controls { padding: 3px; gap: 2px; background: rgba(10,16,22,.9); border-color: rgba(106,137,156,.2); box-shadow: none; }
-.atlas-controls .MuiIconButton-root { width: 40px; height: 40px; color: var(--text) !important; border-color: transparent !important; background: transparent !important; }
-.atlas-controls .MuiIconButton-root:hover { border-color: var(--accent) !important; background: rgba(230,191,105,.12) !important; }
-.atlas-feature-browser > summary { width: fit-content; color: var(--muted); }
+.atlas-controls { top: 10px !important; left: 12px !important; z-index: 4; padding: 3px; gap: 2px; background: rgba(255, 254, 250, .96) !important; border: 1px solid var(--line) !important; border-radius: 2px !important; box-shadow: none !important; }
+.atlas-controls .MuiIconButton-root { width: 38px; height: 38px; color: #34413d !important; border-color: transparent !important; background: transparent !important; }
+.atlas-controls .MuiIconButton-root:hover { background: #eeebe3 !important; border-color: var(--accent) !important; }
+.atlas-feature-browser > summary { width: fit-content; color: var(--muted); cursor: pointer; }
 .atlas-feature-browser[open] > summary { color: var(--accent); }
-
-/* --- Glass-morphism utility panels --- */
-.glass-panel {
-  background: rgba(10, 16, 22, .92);
-  border: 1px solid rgba(106, 137, 156, .2);
-  border-radius: 6px;
-}
-
-/* The queue sits outside the chart so it remains readable at every width. */
-.activity-queue { margin-top: 18px; padding: 22px 26px; border: 1px solid; border-radius: 10px; box-shadow: none; }
+.atlas-legend { position: absolute; bottom: 14px; left: 14px; z-index: 3; max-width: 220px; max-height: min(54%, 360px); overflow-y: auto; padding: 10px 12px; color: var(--text); background: rgba(255, 254, 250, .96) !important; border: 1px solid var(--line); border-radius: 2px !important; font: 11px "IBM Plex Mono", monospace; box-shadow: none !important; }
+.atlas-legend .legend-item { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+.atlas-legend .legend-item:last-child { margin-bottom: 0; }
+.atlas-legend .legend-dot { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; box-shadow: none !important; }
+.atlas-legend .legend-dot.read { background: #167b6d; }
+.atlas-legend .legend-dot.write { background: #b65b37; }
+.atlas-legend .legend-dot.scan { background: #356f9b; }
+.atlas-legend .legend-dot.propose { background: #a56a16; }
+.atlas-legend .legend-dot.memory { background: #687b78; }
+.atlas-legend .legend-heading { padding-bottom: 7px; color: var(--muted); font: 10px "IBM Plex Mono", monospace; letter-spacing: .1em; }
+.node-details { color: var(--text); background: rgba(255, 254, 250, .96) !important; border: 1px solid var(--line); border-radius: 2px !important; box-shadow: none !important; }
+.tide-atlas > div[style*="right"] { color: var(--muted) !important; }
+.atlas-feature-browser { color: var(--muted); font-size: 13px; }
+.activity-queue { margin-top: 18px; padding: 20px 0; background: var(--paper); color: var(--text); border: 0 !important; border-top: 1px solid var(--line) !important; border-radius: 0 !important; box-shadow: none !important; }
 .activity-queue-heading { display: flex; justify-content: space-between; align-items: end; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .activity-queue-kicker, .activity-queue-count, .activity-queue-marker, .activity-queue-item time { font-family: "IBM Plex Mono", monospace; font-size: 10px; letter-spacing: .08em; opacity: .78; }
 .activity-queue-kicker { color: var(--accent); }
 .activity-queue-heading h3 { margin: 4px 0 0; font: 500 28px/1.05 "Newsreader", Georgia, serif; letter-spacing: -.02em; }
-.activity-queue-count { padding: 6px 9px; border: 1px solid var(--line); border-radius: 999px; white-space: nowrap; }
+.activity-queue-count { padding: 6px 9px; border: 1px solid var(--line); white-space: nowrap; }
 .activity-queue-list { list-style: none; margin: 0; padding: 0; }
 .activity-queue-item { display: flex; align-items: center; gap: 16px; padding: 15px 0; border-bottom: 1px solid var(--line); }
 .activity-queue-item:last-child { border-bottom: 0; padding-bottom: 0; }
-.activity-queue-marker { color: #34a996; font-weight: 600; }
-.activity-queue-detail { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; flex: 1; min-width: 0; }
-.activity-queue-action { font-size: 13px; font-weight: 600; min-width: 110px; color: var(--text); }
-.activity-queue-path { font-family: "IBM Plex Mono", monospace; font-size: 11px; color: var(--text); opacity: .82; overflow-wrap: anywhere; }
-.activity-queue-scope { font-family: "IBM Plex Mono", monospace; font-size: 10px; opacity: .7; white-space: nowrap; }
+.activity-queue-marker { color: var(--accent); font-weight: 600; }
+.activity-queue-detail { display: flex; flex: 1; min-width: 0; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+.activity-queue-action { min-width: 110px; color: var(--text); font-size: 13px; font-weight: 600; }
+.activity-queue-path { color: var(--text); font: 11px "IBM Plex Mono", monospace; overflow-wrap: anywhere; opacity: .82; }
+.activity-queue-scope { font: 10px "IBM Plex Mono", monospace; opacity: .7; white-space: nowrap; }
 .activity-queue-item time { flex-shrink: 0; white-space: nowrap; }
 .activity-queue-empty { margin: 16px 0 0; font-size: 13px; opacity: .7; }
-
-/* --- Legend (bottom-left of chart) --- */
-.atlas-legend {
-  position: absolute;
-  bottom: 14px;
-  left: 14px;
-  z-index: 3;
-  padding: 10px 12px;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
-  font-size: 11px;
-  color: var(--text);
-  max-height: min(54%, 360px);
-  overflow-y: auto;
-  box-shadow: none;
-}
-.atlas-legend .legend-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 5px;
-}
-.atlas-legend .legend-item:last-child { margin-bottom: 0; }
-.atlas-legend .legend-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-.atlas-legend .legend-dot.read { background: #59d9b1; box-shadow: 0 0 6px #59d9b1; }
-.atlas-legend .legend-dot.write { background: #ff8a70; box-shadow: 0 0 6px #ff8a70; }
-.atlas-legend .legend-dot.scan { background: #6d9cff; box-shadow: 0 0 6px #6d9cff; }
-.atlas-legend .legend-dot.propose { background: #bd7cff; box-shadow: 0 0 6px #bd7cff; }
-.atlas-legend .legend-dot.memory { background: #546e7a; box-shadow: 0 0 4px #546e7a; }
-
-/* --- Live indicator --- */
-.live-indicator {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
-  font-size: 10px;
-  letter-spacing: .1em;
-  color: var(--muted);
-}
-.live-indicator .live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #59d9b1;
-  box-shadow: 0 0 8px #59d9b1;
-  animation: live-pulse 2s ease-in-out infinite;
-}
-.live-indicator .live-dot.disconnected {
-  background: var(--coral);
-  box-shadow: 0 0 8px var(--coral);
-  animation: none;
-}
+.live-indicator { display: flex; align-items: center; gap: 5px; color: var(--muted); font: 10px "IBM Plex Mono", monospace; letter-spacing: .1em; }
+.live-indicator .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: live-pulse 2s ease-in-out infinite; }
+.live-indicator .live-dot.disconnected { background: var(--coral); animation: none; }
 @keyframes live-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: .4; }
 }
-
-/* --- Cytoscape positioning --- */
 .cytoscape { position: absolute; inset: 0; }
 
-/* --- Screen reader utility --- */
-.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-
-/* --- Settings workspace grid --- */
-.settings-workspace-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 24px; margin-top: 32px; align-items: start; }
+/* Utility screens: queue, settings sections and dated audit */
+.settings-lede { display: flex; justify-content: space-between; align-items: center; gap: 18px; padding: 0 0 16px; border-bottom: 1px solid var(--line); }
+.settings-workspace-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 24px; margin-top: 16px; align-items: start; }
 .settings-workspace-layout > .tokens-section { grid-column: 1; }
 .settings-workspace-layout > .writes-section { grid-column: 2; }
 .settings-workspace-layout > .writes-section, .settings-workspace-layout .writes-layout { display: contents; }
-.tokens-layout { display: grid; gap: 20px; }
-.writes-layout { display: grid; gap: 20px; }
-.writes-panel { grid-column: 2; min-width: 0; }
-/* Approvals-only modifier: the split grid leaves a dead left column when the
-   tokens section is absent, so the approvals view takes the full width. */
-.settings-workspace-layout[data-layout="approvals-full"] { grid-template-columns: 1fr }
-.settings-workspace-layout[data-layout="approvals-full"] > .writes-section { grid-column: auto; }
-.settings-workspace-layout[data-layout="approvals-full"] .writes-panel { grid-column: auto; }
-.audit-region { grid-column: 2; grid-row: 1; margin-top: 0; border-left: 1px solid var(--line); padding-left: 24px; color: var(--text); position: sticky; top: 24px; }
-
-/* Utility screens: calm, legible surfaces with the same mint/gold language as the shell. */
 .settings-workspace-layout > *, .settings-workspace-layout .writes-panel { min-width: 0; }
-.settings-workspace-layout .token-zone,
-.settings-workspace-layout .memory-state-surface,
-.settings-workspace-layout .trust-summary,
-.settings-workspace-layout .writes-panel { border-radius: 8px; box-shadow: 0 12px 32px rgba(0,0,0,.12); }
-.settings-workspace-layout .memory-state-surface,
-.settings-workspace-layout .trust-summary { border-color: var(--line); }
-.folder-proposal-controls { border-left: 3px solid var(--accent) !important; }
-.write-card { border-radius: 8px !important; border-left: 3px solid var(--signal-mint) !important; }
-.write-card-head { min-width: 0; }
-.write-path { min-width: 0; overflow-wrap: anywhere; }
-.write-ops { flex-wrap: wrap; }
-.write-actions { min-width: 0; }
+.settings-workspace-layout[data-layout="approvals-full"] { grid-template-columns: 1fr; }
+.settings-workspace-layout[data-layout="approvals-full"] > .writes-section, .settings-workspace-layout[data-layout="approvals-full"] .writes-panel { grid-column: auto; }
+.tokens-layout, .writes-layout { display: grid; gap: 16px; }
+.writes-panel { grid-column: 2; }
+.settings-workspace-layout .token-zone { padding: 0 !important; background: transparent !important; border: 0 !important; border-bottom: 1px solid var(--line) !important; border-radius: 0 !important; box-shadow: none !important; }
+.tokens-intro { padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.settings-workspace-layout .memory-state-surface, .settings-workspace-layout .trust-summary { margin-top: 0 !important; padding: 18px 0 !important; background: transparent !important; border: 0 !important; border-bottom: 1px solid var(--line) !important; border-radius: 0 !important; box-shadow: none !important; }
+.settings-workspace-layout .token-existing ul li { padding: 13px 0 !important; border-width: 0 0 1px !important; border-radius: 0 !important; }
+.folder-proposal-controls { padding: 10px 0 18px !important; background: transparent !important; border: 0 !important; border-bottom: 1px solid var(--line) !important; border-radius: 0 !important; }
+.audit-region { grid-column: 2; grid-row: 1; position: sticky; top: 24px; margin-top: 0; padding-left: 24px; border-left: 1px solid var(--line); color: var(--text); }
+.approvals-intro { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 6px 20px; padding: 0 0 18px; border-bottom: 1px solid var(--line); }
+.approvals-intro .MuiTypography-overline, .approvals-intro h2, .approvals-intro p { grid-column: 1; }
+.approvals-intro h2 { margin: 0; font: 500 clamp(2rem, 4vw, 3rem)/1 "Newsreader", Georgia, serif; }
+.approvals-intro p { margin: 3px 0 0; }
+.queue-total { grid-column: 2; grid-row: 2 / span 2; padding: 8px 12px; border: 1px solid var(--line); font: 12px "IBM Plex Mono", monospace; white-space: nowrap; }
+.write-proposals-region { padding: 0 !important; }
+.write-card { display: grid; gap: 12px; padding: 20px 0 !important; background: transparent !important; border: 0 !important; border-bottom: 1px solid var(--line) !important; border-radius: 0 !important; box-shadow: none !important; }
+.write-card-head { min-width: 0; padding-bottom: 12px; border-bottom: 1px solid #e9e4da; }
+.write-path { min-width: 0; overflow-wrap: anywhere; font-size: 14px !important; font-weight: 600; }
+.write-ops, .write-actions { min-width: 0; flex-wrap: wrap; }
+.write-diff pre { padding: 14px !important; background: #eeebe3 !important; border: 0 !important; border-left: 2px solid var(--amber) !important; border-radius: 0 !important; }
+.write-actions .write-btn { min-height: 40px; }
 .activity-history-screen { min-width: 0; }
-.activity-history-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
-.activity-history-heading h2 { margin: 4px 0 6px; font-family: "Newsreader", Georgia, serif; font-size: clamp(1.6rem, 3vw, 2rem); letter-spacing: -.03em; }
-.activity-history-list { max-width: 900px; }
-.activity-history-list h3 { color: var(--accent); font-family: "IBM Plex Mono", monospace; font-size: 12px; letter-spacing: .08em; }
-.activity-history-list .audit-row { border-radius: 6px; }
+.activity-history-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 22px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+.activity-history-heading h2 { margin: 4px 0 6px; font: 500 clamp(1.6rem, 3vw, 2rem) "Newsreader", Georgia, serif; letter-spacing: -.03em; }
+.activity-history-list { max-width: none; padding-left: 20px; border-left: 1px solid var(--line); }
+.activity-history-list h3 { color: var(--accent); font: 11px "IBM Plex Mono", monospace; letter-spacing: .1em; }
+.history-entry { position: relative; margin-bottom: 18px; }
+.history-entry::before { content: ''; position: absolute; left: -24px; top: 8px; width: 7px; height: 7px; background: var(--accent); }
+.activity-history-list .audit-row, .activity-row { padding: 14px 0 !important; background: transparent !important; border-bottom: 1px solid var(--line); border-radius: 0 !important; }
 
+/* Breakpoints preserve labeled navigation and reachable canvas actions. */
 @media (max-width: 1100px) {
   .settings-workspace-layout { grid-template-columns: 1fr; margin-top: 24px; }
-  .audit-region { grid-column: 1; grid-row: auto; position: static; border-left: 0; border-top: 1px solid var(--line); padding: 20px 0 0; }
-  .tokens-layout { gap: 16px; }
-  .writes-layout { gap: 16px; }
+  .audit-region { grid-column: 1; grid-row: auto; position: static; padding: 20px 0 0; border: 0; border-top: 1px solid var(--line); }
 }
-@media (max-width: 900px) {
-  .writes-layout { grid-template-columns: 1fr }
-}
-@media (max-width: 560px) {
-  .write-card-foot { flex-direction: column; align-items: stretch; gap: 10px }
-  .write-actions .write-btn { flex: 1 }
-  .write-actions .write-action-error { width: 100% }
-  .activity-queue { padding: 16px; }
-  .activity-queue-heading { align-items: center; }
-  .activity-queue-heading h3 { font-size: 25px; }
-  .activity-queue-item { gap: 9px; align-items: flex-start; }
-  .activity-queue-detail { gap: 4px 10px; }
-  .activity-queue-action { min-width: 0; }
-  .activity-queue-item time { padding-top: 2px; font-size: 9px; }
-  .activity-history-heading { align-items: flex-start; flex-direction: column; gap: 10px; }
-  .activity-history-heading > button { align-self: flex-start; }
-  .activity-history-list { width: 100%; }
-  .write-actions { margin-left: 0 !important; width: 100%; }
-  .write-actions .write-btn { min-height: 44px; }
-}
-
+@media (max-width: 900px) { .writes-layout { grid-template-columns: 1fr; } }
 @media (max-width: 700px) {
-  .write-proposals-region h2 { font-size: 1.65rem; }
-  .app-shell { flex-direction: column; overflow-x: hidden; }
-  .app-sidebar { width: 100%; flex: none; padding: 12px 14px 10px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .app-brand { padding: 0 2px 10px; margin-bottom: 0; border: 0; }
+  .workspace-frame { overflow-x: hidden; }
+  .app-sidebar { display: flex; flex-direction: column; align-items: stretch; gap: 8px; width: 100%; padding: 10px 14px 8px; border-right: 0; background: #eeebe3; }
+  .app-brand { padding: 0 2px; }
   .app-brand-mark { width: 32px; height: 32px; }
-  .app-primary-nav ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-  .app-primary-nav li { margin-bottom: 0; min-width: 0; }
-  .app-primary-nav .app-nav-link { min-height: 48px; justify-content: center; padding: 5px 4px; box-shadow: none; }
-  .app-primary-nav .app-nav-link.Mui-selected { box-shadow: inset 0 -3px var(--signal-mint); }
+  .app-primary-nav ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; }
+  .app-primary-nav li { min-width: 0; margin: 0; }
+  .app-primary-nav .app-nav-link { min-height: 44px; justify-content: center; padding: 4px; box-shadow: none; }
+  .app-primary-nav .app-nav-link.Mui-selected { box-shadow: inset 0 -3px var(--accent); }
   .app-primary-nav .MuiListItemText-root { min-width: 0; margin: 0; }
-  .app-primary-nav .MuiListItemText-primary { white-space: normal; text-align: center; line-height: 1.15; font-size: 12px; }
-  .app-connection { margin: 0 2px 0 auto; padding: 2px 0 0; border: 0; justify-content: flex-end; font-size: 10px; }
-  .app-main { max-width: 100%; overflow-x: hidden; padding: 20px 16px; gap: 14px; }
+  .app-primary-nav .MuiListItemText-primary { white-space: normal; text-align: center; line-height: 1.15; font-size: 11px; }
+  .app-main { max-width: 100%; overflow-x: hidden; padding: 18px 14px; gap: 14px; }
+  .workspace-pagehead { align-items: start; flex-direction: column; gap: 6px; }
+  .workspace-page-meta { padding-bottom: 0; }
   .atlas-masthead { gap: 12px; }
   .atlas-header-actions { justify-content: flex-start; }
   .atlas-controls { max-width: calc(100% - 28px); }
-  .atlas-controls .MuiIconButton-root { width: 38px; height: 38px; }
   .atlas-legend { max-width: min(48%, 220px); max-height: 48%; font-size: 10px; }
   .tide-atlas > div[style*="right"] { max-width: 45%; text-align: right; }
+  .settings-lede { align-items: start; flex-direction: column; }
+  .approvals-intro { grid-template-columns: 1fr; }
+  .queue-total { grid-column: 1; grid-row: auto; width: fit-content; }
+  .write-proposals-region h2 { font-size: 1.65rem; }
+  .write-card-foot, .activity-history-heading { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .write-actions { width: 100%; margin-left: 0 !important; }
+  .write-actions .write-btn { flex: 1; min-height: 44px; }
+  .write-actions .write-action-error { width: 100%; }
+  .activity-queue { padding: 16px 0; }
+  .activity-queue-heading { align-items: center; }
+  .activity-queue-heading h3 { font-size: 25px; }
+  .activity-queue-item { align-items: flex-start; gap: 9px; }
+  .activity-queue-detail { gap: 4px 10px; }
+  .activity-queue-action { min-width: 0; }
+  .activity-queue-item time { padding-top: 2px; font-size: 9px; }
+  .activity-history-heading > button { align-self: flex-start; }
+  .activity-history-list { width: 100%; }
 }
-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
-  .tide-atlas::before { animation: none; }
 }

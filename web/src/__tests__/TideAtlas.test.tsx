@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { TideAtlas, activityTarget, folderGroupColor, readableActivityType, relativeActivityTime, topLevelFolder } from '../TideAtlas'
 import { cytoscapeMock, emitMockEvent, setMockZoom } from '../test/cytoscape-mock'
+import { ToastProvider } from '../ToastProvider'
 
 const cluster = (id: string, scope: string, label = id) => ({ id, label, kind: 'file', type_counts: { file: 1 }, member_count: 1, scope })
 const view = (level: number, scope: string | null, clusters = [cluster('harbor', 'AI')]) => ({ level, scope, clusters, edges: [], generation: `level-${level}` })
@@ -60,6 +61,8 @@ describe('TideAtlas controls and viewport', () => {
     mockAtlas([view(2, null)])
     render(<TideAtlas events={[]} />)
     expect(screen.getByText('MEMORY CHART · TIDE ATLAS').closest('.atlas-masthead')).toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: 'Chart controls' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Memory chart workspace' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Zoom in' }).closest('.atlas-controls')).toBeInTheDocument()
     expect(document.querySelector('.atlas-legend')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Recent activity' })).toBeInTheDocument()
@@ -339,6 +342,17 @@ describe('TideAtlas controls and viewport', () => {
     await act(async () => rejectScan(new Error('Scan unavailable')))
     expect(await screen.findByText('Scan unavailable')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Rescan' })).toBeEnabled()
+  })
+
+  it('announces user-initiated rescan failure while keeping retry details inline', async () => {
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => String(input).includes('/api/v1/scan')
+      ? Promise.reject(new Error('scan unavailable'))
+      : Promise.resolve({ ok: true, json: async () => view(2, null) } as Response)))
+    render(<ToastProvider><TideAtlas events={[]} /></ToastProvider>)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rescan' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan' }))
+    expect(await screen.findByText('Chart rescan failed')).toBeInTheDocument()
+    expect(await screen.findByText('scan unavailable')).toBeInTheDocument()
   })
 
   it('updates in place across a LOD boundary without refitting', async () => {

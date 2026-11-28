@@ -34,6 +34,8 @@ import {
 import './styles.css'
 import { DEFAULT_PRESET, makeAppTheme, presetFor, type ChartPreset } from './appTheme'
 import { TideAtlas } from './TideAtlas'
+import { ToastProvider } from './ToastProvider'
+import { useToast } from './ToastProvider'
 import '@fontsource/newsreader/400.css'
 import '@fontsource/newsreader/600.css'
 import '@fontsource/ibm-plex-sans/400.css'
@@ -329,13 +331,13 @@ export function App() {
 
   return (
     <ThemeProvider theme={makeAppTheme(preset)}>
-      <CssBaseline />
+      <ToastProvider><CssBaseline />
       {!uiModeLoaded ? <Box component="main" role={uiModeError ? undefined : 'status'} aria-live="polite" sx={{ minHeight: '100vh', display: 'grid', placeItems: 'center', p: 3 }}>
         {uiModeError
           ? <Alert severity="error" role="alert" action={<Button color="inherit" onClick={loadUiMode}>Retry</Button>}>Unable to load the application mode. {uiModeError}</Alert>
           : <Typography color="text.secondary">Loading application…</Typography>}
       </Box> :
-      <Box className="app-shell">
+      <Box className="workspace-frame">
         <Box component="aside" className="app-sidebar">
           <Box className="app-brand">
             <Box component="span" aria-hidden className="app-brand-mark">✦</Box>
@@ -368,9 +370,9 @@ export function App() {
           </Box>}
         </Box>
         <Box component="main" className="app-main">
-          <Box component="header" sx={{ mb: 1 }}>
-            <Typography variant="overline" color="text.secondary" sx={{ display: 'block', mb: 1 }}>LOCAL · PRIVATE · AUDITABLE MEMORY</Typography>
-            <Typography variant="h1" sx={{ fontSize: { xs: '2.2rem', md: '3.2rem' } }}>{SCREEN_META[screen].label}</Typography>
+          <Box component="header" className="workspace-pagehead">
+            <Box><Typography variant="overline" color="text.secondary">LOCAL · PRIVATE · AUDITABLE</Typography><Typography variant="h1">{screen === 'activity-history' ? 'Activity history' : SCREEN_META[screen].label}</Typography></Box>
+            <Box className="workspace-page-meta"><span className={connected ? 'status-mark is-live' : 'status-mark'} aria-hidden="true" />{publicGraphOnly ? 'Public chart' : connected ? 'Activity stream connected' : 'Reconnecting to activity'}</Box>
           </Box>
           {error && <Alert severity="error">{error}</Alert>}
           {screen === 'graph' && uiModeLoaded && <TideAtlas events={events} onRefresh={refresh} publicGraphOnly={publicGraphOnly} />}
@@ -379,6 +381,7 @@ export function App() {
         </Box>
       </Box>
       }
+      </ToastProvider>
     </ThemeProvider>
   )
 }
@@ -428,7 +431,7 @@ const readGraphLayout = (): GraphLayoutState => {
   } catch { return { positions: {}, pinned: [] } }
 }
 const writeGraphLayout = (layout: GraphLayoutState) => {
-  try { localStorage.setItem(GRAPH_LAYOUT_KEY, JSON.stringify(layout)) } catch { /* Storage is optional. */ }
+  try { localStorage.setItem(GRAPH_LAYOUT_KEY, JSON.stringify(layout)); return true } catch { /* Storage is optional. */ return false }
 }
 
 const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [])
@@ -485,6 +488,7 @@ const gasPath = (points: Position[]) => {
 }
 
 export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: () => void }) {
+  const { notify } = useToast()
   const ref = useRef<HTMLDivElement>(null)
   const graphCardRef = useRef<HTMLDivElement>(null)
   const cy = useRef<Core | null>(null)
@@ -1143,14 +1147,17 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
     if (!core) return
     const positions: GraphLayoutState['positions'] = {}
     core.nodes().forEach(node => { positions[node.id()] = node.position() })
-    writeGraphLayout({ positions, pinned: [...pinnedPaths] })
+    const saved = writeGraphLayout({ positions, pinned: [...pinnedPaths] })
     setLayoutNotice('Map layout saved on this device.')
+    notify({ message: saved ? 'Chart layout saved' : 'Chart layout could not be saved', severity: saved ? 'success' : 'error' })
   }
   const resetLayout = () => {
-    try { localStorage.removeItem(GRAPH_LAYOUT_KEY) } catch { /* Storage is optional. */ }
+    let cleared = true
+    try { localStorage.removeItem(GRAPH_LAYOUT_KEY) } catch { cleared = false /* Storage is optional. */ }
     setPinnedPaths(new Set())
     setLayoutEpoch(previous => previous + 1)
     setLayoutNotice('Saved map layout cleared. Refresh to reflow the map.')
+    notify({ message: cleared ? 'Chart layout reset' : 'Chart layout reset for this session, but saved layout could not be cleared', severity: cleared ? 'success' : 'error' })
   }
   const toggleFullscreen = async () => {
     try {
@@ -1173,16 +1180,16 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
   }, [])
   const togglePin = () => {
     if (!selectedPath) return
-    setPinnedPaths(previous => {
-      const next = new Set(previous)
-      if (next.has(selectedPath)) next.delete(selectedPath)
-      else next.add(selectedPath)
-      const node = cy.current?.getElementById(selectedPath)
-      if (next.has(selectedPath)) node?.addClass('pinned')
-      else node?.removeClass('pinned')
-      writeGraphLayout({ ...readGraphLayout(), pinned: [...next] })
-      return next
-    })
+    const next = new Set(pinnedPaths)
+    const pinning = !next.has(selectedPath)
+    if (pinning) next.add(selectedPath)
+    else next.delete(selectedPath)
+    setPinnedPaths(next)
+    const node = cy.current?.getElementById(selectedPath)
+    if (pinning) node?.addClass('pinned')
+    else node?.removeClass('pinned')
+    const saved = writeGraphLayout({ ...readGraphLayout(), pinned: [...next] })
+    notify({ message: saved ? `Note ${pinning ? 'pinned' : 'unpinned'}` : `Note ${pinning ? 'pinned' : 'unpinned'} for this session, but the ${pinning ? 'pin' : 'unpin'} could not be saved`, severity: saved ? 'success' : 'error' })
   }
 
   const moveSelection = useCallback((delta: number) => {
@@ -1404,6 +1411,7 @@ function AuditEventRow({ event, eventLabel }: { event: Activity; eventLabel: str
 }
 
 export function Settings({ approvals = false, history = false, onViewHistory, onBackToSettings, onPendingCountChange }: { approvals?: boolean; history?: boolean; onViewHistory?: () => void; onBackToSettings?: () => void; onPendingCountChange?: (count: number) => void } = {}) {
+  const { notify } = useToast()
   const [settings, setSettings] = useState<any>(null)
   const [settingsError, setSettingsError] = useState('')
   const [settingsLoading, setSettingsLoading] = useState(false)
@@ -1548,10 +1556,11 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
     try {
       const r = await api<{ token: string } & TokenSummary>('/api/v1/tokens', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, rules: editorRules, admin: tokenAdmin, approve_own_proposals: approveOwnProposals, ...(principal ? { agent_principal: principal } : {}) }) })
       setJustCreated({ name, token: r.token })
+      notify({ message: 'Token created', severity: 'success' })
       setRevealed(false); setCopied(false)
       setTokenName(name)
       refreshTokens()
-    } catch (e) { setTokenError(e instanceof Error ? e.message : 'failed to create token') }
+    } catch (e) { setTokenError(e instanceof Error ? e.message : 'failed to create token'); notify({ message: 'Token could not be created', severity: 'error' }) }
     finally { setGenerating(false) }
   }
 
@@ -1578,8 +1587,8 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
   const revokeToken = async (name: string) => {
     setConfirmRevoke(null)
     setTokenError('')
-    try { await api(`/api/v1/tokens/${encodeURIComponent(name)}`, { method: 'DELETE' }); refreshTokens() }
-    catch (e) { setTokenError(e instanceof Error ? e.message : 'failed to revoke token') }
+    try { await api(`/api/v1/tokens/${encodeURIComponent(name)}`, { method: 'DELETE' }); refreshTokens(); notify({ message: 'Token revoked', severity: 'success' }) }
+    catch (e) { setTokenError(e instanceof Error ? e.message : 'failed to revoke token'); notify({ message: 'Token could not be revoked', severity: 'error' }) }
   }
 
   const beginTokenEdit = (row: TokenSummary) => {
@@ -1610,8 +1619,10 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
       setTokenRows(prev => prev?.map(row => row.name === updated.name ? updated : row) ?? prev)
        closeTokenEditor()
       setEditSuccess(`${updated.name} updated just now.`)
+      notify({ message: 'Token updated', severity: 'success' })
     } catch (error) {
       setEditError(error instanceof Error ? error.message : 'failed to update token')
+      notify({ message: 'Token update failed', severity: 'error' })
     } finally { setEditing(false) }
   }
 
@@ -1630,17 +1641,20 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
     try {
       await api('/api/v1/marks/reset', { method: 'POST' })
       setMemoryState({ counts: { pins: 0, feedback: 0 }, nearest_expiry: null, marks: [] })
+      notify({ message: 'Memory state cleared', severity: 'success' })
     } catch (error) {
       setMemoryStateError(error instanceof Error ? error.message : 'failed to clear memory state')
+      notify({ message: 'Memory state could not be cleared', severity: 'error' })
     } finally { setClearingMemoryState(false) }
   }
 
-  const resolveProposal = async (action: 'approve' | 'reject', proposal: WriteProposal): Promise<boolean> => {
+  const resolveProposal = async (action: 'approve' | 'reject', proposal: WriteProposal, quietToast = false): Promise<boolean> => {
     setBusy({ id: proposal.id, action })
     setActionErrors(prev => { const next = { ...prev }; delete next[proposal.id]; return next })
     try {
       const resolved = await api<WriteProposal>(`/api/v1/writes/${proposal.id}/${action}`, { method: 'POST' })
       setLiveMessage(action === 'approve' ? `${proposal.path} approved and written to the vault.` : `${proposal.path} rejected. The vault was not modified.`)
+      notify({ message: action === 'approve' ? 'Proposal approved' : 'Proposal rejected', severity: 'success' })
       /* Trust the POST response: move the proposal into the audit immediately so
          a failed (stale) refresh can never re-expose it as actionable. */
       resolvedWrites.current.set(resolved.id, resolved)
@@ -1652,6 +1666,7 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
       const message = e instanceof Error ? e.message : 'the action failed'
       setActionErrors(prev => ({ ...prev, [proposal.id]: message }))
       setLiveMessage(`${proposal.path}: ${action === 'approve' ? 'approval' : 'rejection'} failed.`)
+      if (!quietToast) notify({ message: action === 'approve' ? 'Proposal approval failed' : 'Proposal rejection failed', severity: 'error' })
       return false
     } finally {
       setBusy(prev => (prev && prev.id === proposal.id ? null : prev))
@@ -1671,7 +1686,7 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
     let approved = 0
     const failedPaths: string[] = []
     for (const w of targets) {
-      if (await resolveProposal('approve', w)) approved += 1
+      if (await resolveProposal('approve', w, true)) approved += 1
       else failedPaths.push(w.path)
     }
     const summary = failedPaths.length === 0
@@ -1679,6 +1694,7 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
       : `${approved} of ${targets.length} approved — ${failedPaths.join(', ')} failed`
     setBulkStatus(summary)
     setLiveMessage(summary)
+    notify({ message: failedPaths.length ? 'Bulk approval finished with failures' : 'All proposals approved', severity: failedPaths.length ? 'error' : 'success' })
     setBulkApproving(false)
   }
 
@@ -1693,9 +1709,11 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
         body: JSON.stringify({ path, content: '', operation: 'mkdir' }),
       })
       setNewFolderPath('')
+      notify({ message: 'Folder proposal submitted', severity: 'success' })
       await loadWrites(true)
     } catch (error) {
       setFolderCreateError(error instanceof Error ? error.message : 'failed to create folder proposal')
+      notify({ message: 'Folder proposal failed', severity: 'error' })
     } finally { setCreatingFolder(false) }
   }
 
@@ -1711,11 +1729,11 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
   const audit = (activity ?? []).filter(e => Object.prototype.hasOwnProperty.call(auditLabels, e.event_type)).sort ( (a, b) => b.created_at.localeCompare(a.created_at))
 
   if (history && !approvals) return <section className="activity-history-screen" aria-label="Activity history">
-    <Box className="activity-history-heading"><Box><Typography component="h2" variant="h2" color="text.primary">Audit trail</Typography><Typography variant="body2" color="text.secondary">A dated record of token and vault changes.</Typography></Box><Button onClick={onBackToSettings}>Back to Settings</Button></Box>
+    <Box className="activity-history-heading"><Box><Typography variant="overline" color="primary">ACCOUNTABILITY · READ ONLY</Typography><Typography component="h2" variant="h2" color="text.primary">The audit trail</Typography><Typography variant="body2" color="text.secondary">A dated record of token and vault changes.</Typography></Box><Button className="history-back" onClick={onBackToSettings}>← Back to settings</Button></Box>
     {activityError && <Alert severity="error" action={<Button onClick={() => void loadActivity()}>Retry</Button>}>Activity unavailable — {activityError}</Alert>}
     {!activityError && activity === null && <Typography role="status">Loading activity…</Typography>}
     {activity !== null && audit.length === 0 && <Typography>No activity yet.</Typography>}
-    <Box className="activity-history-list">{audit.map((event, index) => <Box key={event.id}>
+    <Box className="activity-history-list" component="ol" aria-label="Dated activity" sx={{ listStyle: 'none', p: 0 }}>{audit.map((event, index) => <Box component="li" className="history-entry" key={event.id}>
       {(index === 0 || new Date(event.created_at).toDateString() !== new Date(audit[index - 1].created_at).toDateString()) && <Typography component="h3" variant="h3" sx={{ mt: 2 }}>{formatCreated(event.created_at) || 'Date unavailable'}</Typography>}
       <AuditEventRow event={event} eventLabel={auditLabels[event.event_type]} />
     </Box>)}</Box>
@@ -1723,17 +1741,16 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
 
   return (
     <Box component="section" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-      <Box sx={{ mb: 1 }}>
-         {!approvals && <Typography variant="body1" color="text.secondary">Configure vault access, trusted tokens, and the read-only audit trail.</Typography>}
-      </Box>
+      {!approvals && <Box className="settings-lede"><Typography variant="body1" color="text.secondary">Configure vault access, trusted tokens, and the read-only audit trail.</Typography><Button className="settings-history-link" onClick={onViewHistory}>Open activity history →</Button></Box>}
+      {approvals && <Box className="approvals-intro"><Typography variant="overline" color="primary">VAULT WRITE REVIEW</Typography><Typography variant="h2">Approval queue</Typography><Typography variant="body2" color="text.secondary">Review each proposed change against its server-provided diff before it reaches the vault.</Typography><span className="queue-total">{pending.length} pending</span></Box>}
       {!approvals && settingsError && <Alert severity="error" role="alert" action={<Button color="inherit" size="small" aria-label="Retry settings" onClick={() => void loadSettings()} disabled={settingsLoading}>Retry</Button>}>{settingsError}</Alert>}
       {!approvals && settingsLoading && <Typography role="status" variant="body2">Loading settings…</Typography>}
-       {!approvals && <Box component="form" className="folder-proposal-controls" onSubmit={event => { event.preventDefault(); proposeFolder() }} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, flexWrap: 'wrap', p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'background.default' }}>
+       {!approvals && <Box component="form" className="folder-proposal-controls" aria-label="Propose a vault folder" onSubmit={event => { event.preventDefault(); proposeFolder() }} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, flexWrap: 'wrap', p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'background.default' }}>
         <TextField size="small" label="New folder path" value={newFolderPath} onChange={event => setNewFolderPath(event.target.value)} placeholder="AI/Inbox" inputProps={{ spellCheck: false }} sx={{ flex: '1 1 220px' }} />
         <Button type="submit" variant="contained" size="small" disabled={creatingFolder} aria-busy={creatingFolder}>{creatingFolder ? 'Creating…' : 'Create folder'}</Button>
         {folderCreateError && <Alert severity="error" role="alert" sx={{ flexBasis: '100%', py: 0 }}>{folderCreateError}</Alert>}
       </Box>}
-      <div className="settings-workspace-layout" data-layout={approvals ? 'approvals-full' : 'quiet-split'}>
+      <div className={`settings-workspace-layout ${approvals ? 'approvals-workspace' : 'settings-workspace'}`} data-layout={approvals ? 'approvals-full' : 'quiet-split'}>
       {!approvals && <section className="tokens-section" aria-labelledby="tokens-heading">
          <div className="tokens-layout" data-layout="single-column">
             <Paper elevation={0} className="token-zone token-existing" sx={{ p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider' }} aria-labelledby="tokens-heading">
@@ -1824,7 +1841,7 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
       </section>}
        {approvals && <section className="writes-section" aria-label="Pending changes">
         <div className="writes-layout">
-          <Paper elevation={0} className="writes-panel write-proposals-region" sx={{ p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider', display: 'grid', gap: 2 }}>
+           <Box className="writes-panel write-proposals-region" component="div" sx={{ display: 'grid', gap: 2 }}>
             {writesStale && writes !== null && (
               <Box className="writes-stale" role="status" title={writesStale} sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', p: 1.5, border: 1, borderColor: 'warning.main', bgcolor: 'warning.light', borderRadius: 1.5 }}>
                 <Typography variant="body2">live update failed — the list may be out of date</Typography>
@@ -1864,7 +1881,7 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
             )}
             {pending.map(w => {
               return (
-              <Box component="article" key={w.id} className="write-card" aria-label={`write proposal for ${w.path}`} sx={{ p: 2, border: 1, borderColor: 'divider', borderRadius: 2, bgcolor: 'background.default', display: 'grid', gap: 1.5 }}>
+                <Box component="article" key={w.id} className="write-card" aria-label={`write proposal for ${w.path}`} sx={{ display: 'grid', gap: 1.5 }}>
                 <Box component="header" className="write-card-head" sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
                   <Box component="code" className="write-path" sx={{ fontFamily: '"IBM Plex Mono", monospace', fontSize: 12 }}>{w.path}</Box>
                   <Box component="span" className="write-ops" sx={{ ml: 'auto', display: 'flex', gap: 1 }}>
@@ -1896,7 +1913,7 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
               </Box>
               )
             })}
-          </Paper>
+           </Box>
         </div>
         <span className="sr-only" role="status" aria-live="polite">{liveMessage}</span>
       </section>}

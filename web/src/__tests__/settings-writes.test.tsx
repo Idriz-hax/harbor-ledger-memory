@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App, Approvals, Settings } from '../main'
 import type { WriteProposal } from '../main'
+import { ToastProvider } from '../ToastProvider'
 
 vi.mock('../TideAtlas', () => ({ TideAtlas: () => null }))
 
@@ -295,6 +296,15 @@ describe('Settings · vault writes', () => {
     expect(reject.disabled).toBe(false)
   })
 
+  it('announces proposal mutation failures without hiding the inline recovery detail', async () => {
+    mockWrites([{ proposals: [pendingProposal] }], { postWrites: { status: 400, text: 'proposal 7 is no longer pending' } })
+    render(<ToastProvider><Approvals /></ToastProvider>)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Reject AI/new.md' }))
+    expect(await screen.findByText('Proposal rejection failed')).toBeTruthy()
+    expect(await screen.findByText(/no longer pending/)).toBeTruthy()
+  })
+
   it('triggers approve from the keyboard', async () => {
     const { calls } = mockWrites([{ proposals: [pendingProposal] }])
     render(<Approvals />)
@@ -423,20 +433,19 @@ describe('Settings · vault writes', () => {
     expect(screen.getByRole('button', { name: 'View all activity' })).toBeTruthy()
   })
 
-  it('collapses the writes layout at ≤900px and stacks card actions at narrow widths', () => {
-    /* CSS contract: the responsive blocks at the end of the stylesheet. */
-    const media900 = css.slice(css.indexOf('@media (max-width: 900px)'), css.indexOf('@media (max-width: 560px)'))
-    const media560 = css.slice(css.indexOf('@media (max-width: 560px)'))
-    expect(media900).toContain('.writes-layout { grid-template-columns: 1fr }')
-    expect(media560).toContain('.write-card-foot { flex-direction: column')
-    expect(media560).toContain('.write-actions .write-btn { flex: 1 }')
-    expect(media560).toContain('.write-actions .write-action-error { width: 100% }')
+  it('collapses the writes layout and stacks card actions at narrow widths', () => {
+    const media900 = css.slice(css.indexOf('@media (max-width: 900px)'), css.indexOf('@media (max-width: 700px)'))
+    const media700 = css.slice(css.indexOf('@media (max-width: 700px)'), css.indexOf('@media (prefers-reduced-motion'))
+    expect(media900).toContain('.writes-layout { grid-template-columns: 1fr; }')
+    expect(media700).toContain('.write-card-foot, .activity-history-heading { align-items: flex-start; flex-direction: column')
+    expect(media700).toContain('.write-actions .write-btn { flex: 1; min-height: 44px; }')
+    expect(media700).toContain('.write-actions .write-action-error { width: 100%; }')
   })
 
   it('keeps the shell full-width and keyboard-visible on compact screens', () => {
     const compact = css.slice(css.indexOf('@media (max-width: 700px)'))
-    expect(compact).toContain('.app-shell { flex-direction: column')
-    expect(compact).toContain('.app-sidebar { width: 100%')
+    expect(compact).toContain('.workspace-frame { overflow-x: hidden')
+    expect(compact).toContain('.app-sidebar { display: flex')
     expect(compact).toContain('.app-primary-nav ul { display: grid')
     expect(css).toContain('.MuiButtonBase-root:focus-visible')
     expect(css).toContain('outline: 3px solid')
@@ -446,13 +455,22 @@ describe('Settings · vault writes', () => {
     expect(css).toContain('select:focus-visible')
   })
 
-  it('does not repeat the page title — the app shell header owns it', async () => {
+  it('renders one Tokens section heading on standalone Settings', async () => {
     mockWrites([{ proposals: [] }])
     render(<Settings />)
     await screen.findByText('Tokens')
-    expect(screen.queryByRole('heading', { name: 'Settings' })).toBeNull()
-    /* The subtitle below the shell's page title is preserved. */
+    expect(screen.getAllByRole('heading', { name: 'Tokens' })).toHaveLength(1)
     expect(screen.getByText('Configure vault access, trusted tokens, and the read-only audit trail.')).toBeTruthy()
+  })
+
+  it('renders the shared page heading through the App shell', async () => {
+    mockWrites([{ proposals: [] }])
+    vi.stubGlobal('EventSource', class { close() {} addEventListener() {} removeEventListener() {} })
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: /Settings/ }))
+    expect(screen.getByRole('heading', { name: 'Settings', level: 1 })).toBeTruthy()
+    expect(screen.getAllByRole('heading', { name: 'Tokens' })).toHaveLength(1)
   })
 
   it('keeps write review controls out of Settings', async () => {
@@ -484,13 +502,13 @@ describe('Settings · vault writes', () => {
     await user.click(await screen.findByRole('button', { name: /Settings/ }))
     await user.click(await screen.findByRole('button', { name: 'View all activity' }))
     expect(screen.getByRole('heading', { name: 'Activity history' })).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 2, name: 'Audit trail' })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2, name: 'The audit trail' })).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Tokens' })).toBeNull()
     expect(await screen.findByText(/AI\/rejected.md/)).toBeTruthy()
     expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1)
     expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(2)
-    await user.click(screen.getByRole('button', { name: 'Back to Settings' }))
+    await user.click(screen.getByRole('button', { name: /Back to settings/ }))
     expect(await screen.findByRole('heading', { name: 'Tokens' })).toBeTruthy()
   })
 
@@ -528,7 +546,7 @@ describe('Settings · vault writes', () => {
     /* Approvals-only modifier: the Settings split grid must not leave a dead column. */
     expect(workspace).toHaveAttribute('data-layout', 'approvals-full')
     /* CSS contract: the modifier collapses the split grid to a single column. */
-    expect(css).toContain('.settings-workspace-layout[data-layout="approvals-full"] { grid-template-columns: 1fr }')
+    expect(css).toContain('.settings-workspace-layout[data-layout="approvals-full"] { grid-template-columns: 1fr; }')
   })
 
   it('approves every current pending proposal through the per-proposal route', async () => {
