@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+from datetime import time
 import tomllib
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -91,6 +92,23 @@ class MemorySettings(BaseSettings):
     embedding_model: str | None = Field(
         default=None, validation_alias="HLM_EMBEDDING_MODEL"
     )
+    daily_consistency_scan_hours: int = Field(default=24, validation_alias="HLM_DAILY_CONSISTENCY_SCAN_HOURS")
+    daily_consistency_scan_time: str = Field(default="03:00", validation_alias="HLM_DAILY_CONSISTENCY_SCAN_TIME")
+
+    @field_validator("daily_consistency_scan_hours")
+    @classmethod
+    def _validate_consistency_hours(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("daily_consistency_scan_hours must be > 0")
+        return value
+
+    @field_validator("daily_consistency_scan_time")
+    @classmethod
+    def _validate_consistency_time(cls, value: str) -> str:
+        time.fromisoformat(value)
+        if len(value) != 5 or value[2] != ":":
+            raise ValueError("daily_consistency_scan_time must use HH:MM")
+        return value
     short_term_window_hours: int = 24
     short_term_capacity: int = Field(
         default=50, validation_alias="HLM_SHORT_TERM_CAPACITY"
@@ -438,6 +456,8 @@ def config_payload(settings: Settings) -> dict[str, Any]:
             for rule in settings.folder_rules
         ],
         "embedding_model": settings.memory.embedding_model,
+        "daily_consistency_scan_hours": settings.memory.daily_consistency_scan_hours,
+        "daily_consistency_scan_time": settings.memory.daily_consistency_scan_time,
         "effective_read_scope": settings.effective_read_scope,
         "config_path": str(config_path()),
         "theme": settings.theme.model_dump(mode="json"),

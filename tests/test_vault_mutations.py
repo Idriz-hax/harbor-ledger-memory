@@ -1972,8 +1972,8 @@ class TestCoherentValidatorSnapshot:
 
         proposal = service.request("AI/managed/coherent.md", "# AI update")
         assert proposal.status == "applied"
-        # Exactly two reads: the proposal snapshot and the apply snapshot.
-        assert len(read_calls) == 2
+        # Two mutation reads plus one changed-file read by the post-apply scan.
+        assert len(read_calls) == 3
 
         from harbor_ledger_memory.vault.boundary import AdmittedFileSnapshot
 
@@ -2001,7 +2001,7 @@ class TestCoherentValidatorSnapshot:
         assert validator(make_snapshot(other)) is False
         # A snapshot without a usable version is rejected.
         assert validator(make_snapshot(None)) is False
-        assert len(read_calls) == 2
+        assert len(read_calls) == 3
 
 
 # ---------------------------------------------------------------------------

@@ -306,8 +306,9 @@ def test_internal_io_error_is_not_reported_as_missing_note(
     def fail_read(*_args: object, **_kwargs: object) -> None:
         raise OSError("simulated I/O failure")
 
-    monkeypatch.setattr(VaultBoundary, "read_file", fail_read)
     with TestClient(app, raise_server_exceptions=False) as client:
+        # Let startup indexing complete before injecting the request-time error.
+        monkeypatch.setattr(VaultBoundary, "read_file", fail_read)
         response = client.get(
             "/api/v1/notes/content?path=AI%2Fnote.md",
             headers={"Authorization": f"Bearer {token}"},

@@ -591,7 +591,11 @@ secrets.
 ### Rebuild and vault-change semantics
 
 `hlm scan` and `POST /api/v1/scan` perform a full, deterministic rebuild from
-the admitted Markdown scope. The catalog, embeddings, graph, and diagnostics
+the admitted Markdown scope. Routine scans reuse parsed data when file size and
+mtime match; this fast path can miss content changes that preserve both values.
+A daily forced hash scan (default 03:00 local time, configurable with
+`memory.daily_consistency_scan_hours` and `memory.daily_consistency_scan_time`)
+corrects that tradeoff. The catalog, embeddings, graph, and diagnostics
 are derived and disposable; scan/status responses include the latest attempt,
 latest successful scan, admitted index root, embedding configuration, and
 compact rebuild evidence. Rebuilding never restores, backs up, or repairs vault

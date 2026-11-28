@@ -160,10 +160,10 @@ def test_scan_instances_share_operation_lock(tmp_path: Path, monkeypatch) -> Non
     entered, release = threading.Event(), threading.Event()
     original = service.boundary.iter_admitted_snapshots
 
-    def blocked():
+    def blocked(*, include_content=True):
         entered.set()
         assert release.wait(3)
-        return original()
+        return original(include_content=include_content)
 
     monkeypatch.setattr(service.boundary, "iter_admitted_snapshots", blocked)
     first = threading.Thread(target=lambda: service.full_scan(defer_embeddings=True))
@@ -439,6 +439,43 @@ def test_full_scan_persists_sha256_for_snapshot_bytes(tmp_path: Path) -> None:
         session.close()
 
 
+def test_full_scan_uses_stat_cache_unless_forced(tmp_path: Path, monkeypatch) -> None:
+    ai = tmp_path / "AI"
+    ai.mkdir()
+    path = ai / "note.md"
+    path.write_text("# Original\n", encoding="utf-8")
+    service, session = make_scan_service(tmp_path)
+    try:
+        service.full_scan(defer_embeddings=True)
+        row = session.scalar(select(Note).where(Note.path == "AI/note.md"))
+        original = (row.content_hash, row.file_size, row.file_mtime_ns, row.scan_timestamp)
+        reads = []
+        original_parse = scan_module.parse_note_bytes
+        original_iter = service.boundary.iter_admitted_snapshots
+
+        def snapshots(*, include_content=True):
+            for snapshot in original_iter(include_content=include_content):
+                reads.append(snapshot.path.as_posix())
+                yield snapshot
+
+        monkeypatch.setattr(service.boundary, "iter_admitted_snapshots", snapshots)
+        monkeypatch.setattr(scan_module, "parse_note_bytes", lambda *a: pytest.fail("parsed unchanged"))
+        result = service.full_scan(defer_embeddings=True)
+        row = session.scalar(select(Note).where(Note.path == "AI/note.md"))
+        assert reads == ["AI/note.md"]  # stat snapshot enumerated, content not accessed
+        assert result.changed_paths == ()
+        assert (row.content_hash, row.file_size, row.file_mtime_ns) == original[:3]
+
+        monkeypatch.setattr(scan_module, "parse_note_bytes", original_parse)
+        path.write_text("# Changed\n", encoding="utf-8")
+        # Restore the real iterator; normal scan catches changed metadata.
+        monkeypatch.setattr(service.boundary, "iter_admitted_snapshots", original_iter)
+        changed = service.full_scan(defer_embeddings=True)
+        assert changed.changed_paths == ("AI/note.md",)
+    finally:
+        session.close()
+
+
 def test_full_scan_uses_one_immutable_boundary_snapshot(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -458,7 +495,7 @@ def test_full_scan_uses_one_immutable_boundary_snapshot(
         monkeypatch.setattr(
             service.boundary,
             "iter_admitted_snapshots",
-            lambda: iter((snapshot,)),
+            lambda **kwargs: iter((snapshot,)),
         )
 
         service.full_scan()
@@ -582,6 +619,96 @@ def test_full_scan_reuses_only_unchanged_matching_embeddings(
         assert session.scalars(select(NoteEmbedding)).all() == []
     finally:
         service._session.close()
+
+
+def test_full_scan_unchanged_fast_path_preserves_parsed_fields_and_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ai = tmp_path / "AI"
+    ai.mkdir()
+    source = ai / "note.md"
+    source.write_text("---\ntitle: ignored\nsummary: Keep this\n---\n# Heading title\n[[missing]]\n")
+    service, session = make_scan_service(tmp_path)
+    try:
+        service.full_scan()
+        original_note = session.scalar(select(Note).where(Note.path == "AI/note.md"))
+        before = (original_note.title,
+                  original_note.content,
+                  original_note.frontmatter_json,
+                  [(link.raw, link.resolution_status) for link in session.scalars(select(Link))],
+                  [(d.code, d.message) for d in original_note.diagnostics])
+        monkeypatch.setattr(service.boundary, "read_file", lambda *a, **k: pytest.fail("read"))
+        monkeypatch.setattr(scan_module, "parse_note_bytes", lambda *a, **k: pytest.fail("parse"))
+        original_sha256 = hashlib.sha256
+        monkeypatch.setattr(scan_module.hashlib, "sha256", lambda value=b"", *a, **k: pytest.fail("hashed note content") if value == source.read_bytes() else original_sha256(value, *a, **k))
+        service.full_scan()
+        note = session.scalar(select(Note).where(Note.path == "AI/note.md"))
+        assert note.title == before[0] == "Heading title"
+        assert (note.title, note.content, note.frontmatter_json,
+                [(link.raw, link.resolution_status) for link in note.links],
+                [(d.code, d.message) for d in note.diagnostics]) == before
+    finally:
+        session.close()
+
+
+def test_full_scan_same_stat_content_change_requires_force_hash(
+    tmp_path: Path,
+) -> None:
+    ai = tmp_path / "AI"
+    ai.mkdir()
+    source = ai / "note.md"
+    source.write_bytes(b"# First title\n")
+    service, session = make_scan_service(tmp_path)
+    try:
+        service.full_scan()
+        old_stat = source.stat()
+        source.write_bytes(b"# Other title\n")
+        import os
+        os.utime(source, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+        service.full_scan()
+        assert session.scalar(select(Note.title).where(Note.path == "AI/note.md")) == "First title"
+        result = service.full_scan(force_full_hash=True)
+        assert session.scalar(select(Note.title).where(Note.path == "AI/note.md")) == "Other title"
+        assert result.changed_paths == ("AI/note.md",)
+    finally:
+        session.close()
+
+
+def test_full_scan_changed_stat_reparses_and_tracks_add_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ai = tmp_path / "AI"
+    ai.mkdir()
+    changed = ai / "changed.md"
+    deleted = ai / "deleted.md"
+    changed.write_text("# Before\n")
+    deleted.write_text("# Deleted\n")
+    service, session = make_scan_service(tmp_path)
+    try:
+        service.full_scan()
+        parsed = []
+        original_parse = scan_module.parse_note_bytes
+        monkeypatch.setattr(scan_module, "parse_note_bytes", lambda *a: (parsed.append(a[1].as_posix()), original_parse(*a))[1])
+        changed.write_text("# After, longer\n")
+        deleted.unlink()
+        (ai / "added.md").write_text("# Added\n")
+        result = service.full_scan()
+        assert parsed == ["AI/added.md", "AI/changed.md"]
+        assert result.changed_paths == ("AI/changed.md",)
+        assert result.added_paths == ("AI/added.md",)
+        assert result.deleted_paths == ("AI/deleted.md",)
+        assert session.scalar(select(Note.title).where(Note.path == "AI/changed.md")) == "After, longer"
+    finally:
+        session.close()
+
+
+def test_scheduled_scan_delay_is_deterministic() -> None:
+    from datetime import datetime
+    from harbor_ledger_memory.api.app import _seconds_until_consistency_scan
+
+    assert _seconds_until_consistency_scan(datetime.fromisoformat("2026-11-29T02:00:00+00:00"), "03:00", 24) == 3600
+    assert _seconds_until_consistency_scan(datetime.fromisoformat("2026-11-29T04:00:00+00:00"), "03:00", 24) == 23 * 3600
+    assert _seconds_until_consistency_scan(datetime.fromisoformat("2026-11-29T02:50:00+00:00"), "03:00", 24) == 600
 
 
 def test_deferred_scan_skips_runtime_and_preserves_matching_vectors(
