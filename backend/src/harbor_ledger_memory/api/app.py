@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta
 import ipaddress
 import json
 import logging
@@ -123,6 +124,14 @@ class MemoryMarkRequest(BaseModel):
 
 
 logger = logging.getLogger(__name__)
+
+
+def _seconds_until_consistency_scan(now: datetime, scan_time: str, interval_hours: int) -> float:
+    hour, minute = map(int, scan_time.split(":"))
+    next_run = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if next_run <= now:
+        next_run += timedelta(days=1)
+    return min(interval_hours * 3600, (next_run - now).total_seconds())
 _INITIAL_SCAN_RETRY_SECONDS = 30
 
 RECENT_RESOLVED_WRITE_LIMIT = 100
@@ -368,6 +377,8 @@ class SettingsResponse(BaseModel):
     index_root: str
     folder_rules: list[FolderRule]
     embedding_model: str | None
+    daily_consistency_scan_hours: int
+    daily_consistency_scan_time: str
     effective_read_scope: str
     config_path: str
     folders: list[str]
@@ -383,6 +394,8 @@ class SettingsUpdateRequest(BaseModel):
     index_root: str | None = None
     folder_rules: list[FolderRule] | None = None
     embedding_model: str | None = None
+    daily_consistency_scan_hours: int | None = None
+    daily_consistency_scan_time: str | None = None
     theme: ThemeSettings | None = None
 
 
@@ -760,6 +773,29 @@ def create_app(
 
                 scan_thread = threading.Thread(target=initial_scan, name="initial-vault-scan")
                 scan_thread.start()
+                async def consistency_scans() -> None:
+                    while not stop_scan.is_set():
+                        now = datetime.now().astimezone()
+                        delay = _seconds_until_consistency_scan(
+                            now,
+                            settings.memory.daily_consistency_scan_time,
+                            settings.memory.daily_consistency_scan_hours,
+                        )
+                        try:
+                            await asyncio.wait_for(asyncio.sleep(delay), timeout=delay + 1)
+                        except asyncio.TimeoutError:
+                            pass
+                        if stop_scan.is_set():
+                            break
+                        worker = ScanService.from_settings(settings)
+                        try:
+                            worker.full_scan(force_full_hash=True)
+                        except Exception:
+                            logger.exception("Scheduled consistency scan failed")
+                        finally:
+                            worker._session.close()
+
+                consistency_task = asyncio.create_task(consistency_scans())
                 await asyncio.to_thread(scan_ready.wait)
                 application.state.activity_service = activity_service
             except Exception:
@@ -769,6 +805,8 @@ def create_app(
                 yield
             finally:
                 stop_scan.set()
+                consistency_task.cancel()
+                await asyncio.gather(consistency_task, return_exceptions=True)
                 embedding_wakeup.set()
                 await asyncio.to_thread(scan_thread.join)
                 if embedding_thread is not None:
@@ -2337,6 +2375,13 @@ def create_app(
     ) -> SettingsUpdateResponse:  # pyright: ignore[reportUnusedFunction]
         nonlocal display_settings
         updates = request.model_dump(exclude_none=True, mode="json")
+        memory_updates = {
+            key: updates.pop(key)
+            for key in ("daily_consistency_scan_hours", "daily_consistency_scan_time")
+            if key in updates
+        }
+        if memory_updates:
+            updates["memory"] = settings.memory.model_dump(mode="json") | memory_updates
         if not updates:
             raise HTTPException(status_code=400, detail="no settings supplied")
         if request.folder_rules is not None:

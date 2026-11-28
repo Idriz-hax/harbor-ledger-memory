@@ -62,7 +62,7 @@ class AdmittedFileSnapshot:
     """Immutable bytes and metadata captured for one admitted vault identity."""
 
     path: PurePosixPath
-    content: bytes
+    content: bytes | None
     file_size: int
     file_mtime_ns: int
     version: FileVersion | None = None
@@ -78,6 +78,8 @@ class AdmittedFileSnapshot:
         """
         if self.version is not None:
             return self.version.sha256
+        if self.content is None:
+            raise ValueError("snapshot content was not read")
         return hashlib.sha256(self.content).hexdigest()
 
 
@@ -1370,7 +1372,7 @@ class VaultBoundary:
     # Snapshots (unchanged)
     # ------------------------------------------------------------------
 
-    def iter_admitted_snapshots(self) -> Iterator[AdmittedFileSnapshot]:
+    def iter_admitted_snapshots(self, *, include_content: bool = True) -> Iterator[AdmittedFileSnapshot]:
         """Yield verified immutable snapshots in normalized identity order.
 
         All traversal and reads are done through the held index-root FD using
@@ -1402,7 +1404,7 @@ class VaultBoundary:
                 continue
             if not stat.S_ISREG(st.st_mode):
                 continue
-            snap = self._read_snapshot_from_dir(root_fd, entry, vault_rel)
+            snap = self._read_snapshot_from_dir(root_fd, entry, vault_rel, include_content)
             if snap is not None:
                 snapshots[vault_rel.as_posix()] = snap
 
@@ -1425,7 +1427,7 @@ class VaultBoundary:
                         continue
                     if not stat.S_ISREG(st.st_mode):
                         continue
-                    snap = self._read_snapshot_from_dir(dir_fd, entry, vault_rel)
+                    snap = self._read_snapshot_from_dir(dir_fd, entry, vault_rel, include_content)
                     if snap is not None:
                         snapshots[vault_rel.as_posix()] = snap
         finally:
@@ -1439,6 +1441,7 @@ class VaultBoundary:
         dir_fd: int,
         filename: str,
         identity: PurePosixPath,
+        include_content: bool = True,
     ) -> AdmittedFileSnapshot | None:
         """Read one file through an already-open parent directory FD.
 
@@ -1456,7 +1459,7 @@ class VaultBoundary:
             before = os.fstat(fd)
             if not stat.S_ISREG(before.st_mode):
                 return None
-            content = self._read_all_from_fd(fd)
+            content = self._read_all_from_fd(fd) if include_content else None
             after = os.fstat(fd)
         except (OSError, RuntimeError, ValueError):
             return None
@@ -1465,7 +1468,7 @@ class VaultBoundary:
 
         if _file_signature(before) != _file_signature(after):
             return None
-        if len(content) != after.st_size:
+        if content is not None and len(content) != after.st_size:
             return None
 
         version = FileVersion(
@@ -1475,7 +1478,7 @@ class VaultBoundary:
             mtime_ns=after.st_mtime_ns,
             ctime_ns=after.st_ctime_ns,
             sha256=hashlib.sha256(content).hexdigest(),
-        )
+        ) if content is not None else None
         return AdmittedFileSnapshot(
             path=identity,
             content=content,

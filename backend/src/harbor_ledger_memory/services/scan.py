@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import posixpath
 import threading
@@ -28,7 +29,7 @@ from harbor_ledger_memory.catalog.models import (
     NoteEmbedding,
     ScanRun,
 )
-from harbor_ledger_memory.domain.models import ParseDiagnostic, ParsedNote
+from harbor_ledger_memory.domain.models import ParseDiagnostic, ParsedNote, Wikilink
 from harbor_ledger_memory.services.activity import ActivityService, graph_refs
 from harbor_ledger_memory.services.embeddings import (
     EmbeddingService,
@@ -152,24 +153,46 @@ class ScanService:
         sequence_start: int = 0,
         *,
         defer_embeddings: bool = False,
+        force_full_hash: bool = False,
     ) -> ScanResult:
         """Replace the catalog with a deterministic snapshot of admitted files."""
         with self._scan_lock:
             return self._full_scan_locked(
-                trace_id, sequence_start, defer_embeddings=defer_embeddings
+                trace_id, sequence_start, defer_embeddings=defer_embeddings,
+                force_full_hash=force_full_hash,
             )
 
     def _full_scan_locked(
-        self, trace_id: str | None, sequence_start: int, *, defer_embeddings: bool
+        self, trace_id: str | None, sequence_start: int, *, defer_embeddings: bool,
+        force_full_hash: bool = False,
     ) -> ScanResult:
-        snapshots = tuple(self.boundary.iter_admitted_snapshots())
+        session = self._session
+        previous_notes = {
+            note.path: note for note in session.scalars(select(Note)).all()
+        }
+        snapshots = tuple(self.boundary.iter_admitted_snapshots(include_content=False))
         known_paths = tuple(snapshot.path.as_posix() for snapshot in snapshots)
         traversal_trace = trace_id or str(uuid4())
 
         parsed_files: list[tuple[str, ParsedNote, str, int, int | None]] = []
+        unchanged_paths: set[str] = set()
         for snapshot in snapshots:
             identity = snapshot.path.as_posix()
+            previous = previous_notes.get(identity)
+            if (
+                not force_full_hash
+                and previous is not None
+                and previous.file_size == snapshot.file_size
+                and previous.file_mtime_ns == snapshot.file_mtime_ns
+            ):
+                parsed = _parsed_from_note(previous)
+                parsed_files.append((identity, parsed, previous.content_hash, snapshot.file_size, snapshot.file_mtime_ns))
+                unchanged_paths.add(identity)
+                continue
+            if snapshot.content is None:
+                snapshot = self.boundary.read_file(snapshot.path)
             raw = snapshot.content
+            assert raw is not None
             parsed = parse_note_bytes(raw, snapshot.path)
             parsed_files.append(
                 (
@@ -183,11 +206,44 @@ class ScanService:
 
         diagnostics: list[ScanDiagnostic] = []
         link_rows: dict[str, list[dict[str, Any]]] = {}
+        previous_link_rows = {
+            path: [
+                {
+                    "raw": link.raw,
+                    "normalized_target": link.normalized_target,
+                    "alias": link.alias,
+                    "heading": link.heading,
+                    "block_id": link.block_id,
+                    "explicit": link.explicit,
+                    "resolution_status": link.resolution_status,
+                }
+                for link in note.links
+            ]
+            for path, note in previous_notes.items()
+        }
+        stat_reused = {
+            identity
+            for identity, _, _, file_size, file_mtime_ns in parsed_files
+            if (note := previous_notes.get(identity)) is not None
+            and note.file_size == file_size and note.file_mtime_ns == file_mtime_ns
+            and not force_full_hash
+        }
         broken_links = 0
         ambiguous_links = 0
         embedding_inputs: list[tuple[str, str]] = []
         for identity, parsed, _, _, _ in parsed_files:
             rows: list[dict[str, Any]] = []
+            if identity in stat_reused:
+                rows = previous_link_rows[identity]
+                link_rows[identity] = rows
+                broken_links += sum(row["resolution_status"] == "broken" for row in rows)
+                ambiguous_links += sum(row["resolution_status"] == "ambiguous" for row in rows)
+                diagnostics.extend(
+                    ScanDiagnostic(diagnostic.code, diagnostic.message, identity,
+                                   diagnostic.severity, diagnostic.line)
+                    for diagnostic in previous_notes[identity].diagnostics
+                )
+                continue
             for wikilink in parsed.wikilinks:
                 resolution = resolve_target(
                     wikilink.target,
@@ -230,7 +286,6 @@ class ScanService:
             link_rows[identity] = rows
             diagnostics.extend(_parse_diagnostics(identity, parsed.diagnostics))
 
-        session = self._session
         previous_hashes = {
             path: content_hash
             for path, content_hash in session.execute(
@@ -310,6 +365,8 @@ class ScanService:
                     scan_timestamp=started_at,
                     resolved_links=link_rows[identity],
                 )
+                if identity in unchanged_paths:
+                    note.title = previous_notes[identity].title
                 if identity in preserved_embeddings:
                     blob, created_at = preserved_embeddings[identity]
                     session.add(
@@ -822,6 +879,22 @@ def _parse_diagnostics(
         )
         for value in values
     ]
+
+
+def _parsed_from_note(note: Note) -> ParsedNote:
+    """Rebuild parser output from a row whose source stat identity is unchanged."""
+    from harbor_ledger_memory.domain.models import Frontmatter, Heading, Wikilink
+
+    metadata = json.loads(note.frontmatter_json)
+    frontmatter = Frontmatter.model_validate(metadata)
+    return ParsedNote(
+        path=PurePosixPath(note.path),
+        content=note.content,
+        frontmatter=frontmatter,
+        headings=(),
+        wikilinks=tuple(Wikilink(raw=link.raw, target=link.normalized_target or link.raw, alias=link.alias, heading=link.heading, block_id=link.block_id) for link in note.links),
+        diagnostics=tuple(ParseDiagnostic(code=d.code, message=d.message, severity=d.severity, line=d.line) for d in note.diagnostics if not d.code.startswith("link.")),
+    )
 
 
 def _path_candidates(target: str, ai_prefix: str) -> tuple[str, ...]:

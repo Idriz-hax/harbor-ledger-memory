@@ -210,6 +210,25 @@ def test_settings_folder_rules_update_active_tokens_immediately(
     )
 
 
+def test_consistency_scan_settings_are_exposed_and_persisted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "AI").mkdir()
+    application = create_app(Settings(vault_path=tmp_path, database_url=f"sqlite:///{tmp_path / 'db'}"))
+    admin = application.state.token_service.create("admin", admin=True).plaintext
+    with TestClient(application) as client:
+        response = client.put("/api/v1/settings", json={
+            "daily_consistency_scan_hours": 12,
+            "daily_consistency_scan_time": "04:30",
+        }, headers={"Authorization": f"Bearer {admin}"})
+        assert response.status_code == 200
+        assert response.json()["settings"]["daily_consistency_scan_hours"] == 12
+        assert response.json()["settings"]["daily_consistency_scan_time"] == "04:30"
+    assert read_persistent_config()["memory"]["daily_consistency_scan_hours"] == 12
+    assert read_persistent_config()["memory"]["daily_consistency_scan_time"] == "04:30"
+
+
 def test_settings_token_update_failure_leaves_persisted_config_unchanged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -457,6 +476,43 @@ def test_app_lifespan_scans_then_starts_and_stops_watcher(
     assert FakeWatcher.reconciliation_wakeup is not None
     if FakeWatcher.started:
         assert FakeWatcher.stopped is True
+
+
+def test_app_lifespan_runs_scheduled_forced_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scanner = FakeScanner()
+    scanner._session = type("Session", (), {"close": lambda self: None})()
+    calls: list[dict[str, Any]] = []
+    scanned = threading.Event()
+
+    def full_scan(**kwargs: Any) -> None:
+        calls.append(kwargs)
+        if kwargs.get("force_full_hash"):
+            scanned.set()
+
+    scanner.full_scan = full_scan  # type: ignore[method-assign]
+    FakeWatcher.started = False
+    FakeWatcher.constructed.clear()
+    monkeypatch.setattr(app_module.ScanService, "from_settings", lambda _: scanner)
+    monkeypatch.setattr(app_module, "VaultWatchService", FakeWatcher)
+    monkeypatch.setattr(app_module, "_seconds_until_consistency_scan", lambda *_: 0)
+    original_sleep = asyncio.sleep
+    sleep_calls = 0
+
+    async def sleep_once_then_wait(delay: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls == 1:
+            await original_sleep(0)
+        else:
+            await original_sleep(3600)
+
+    monkeypatch.setattr(app_module.asyncio, "sleep", sleep_once_then_wait)
+    with TestClient(create_app(Settings(vault_path=tmp_path))) as client:
+        assert scanned.wait(5)
+        assert FakeWatcher.constructed.wait(5)
+    assert any(call.get("force_full_hash") is True for call in calls)
 
 
 def test_app_startup_waits_for_initial_scan_and_watcher(
