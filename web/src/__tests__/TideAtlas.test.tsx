@@ -469,8 +469,8 @@ describe('TideAtlas controls and viewport', () => {
     expect(screen.getByText('1m ago')).toBeInTheDocument()
     expect(screen.queryByText('private query')).not.toBeInTheDocument()
     expect(screen.queryByText('private content')).not.toBeInTheDocument()
-    expect(screen.getByText(/^Agent · [a-f0-9]{8}$/)).toBeInTheDocument()
-    expect(screen.getByText(/^Token · [a-f0-9]{8}$/)).toBeInTheDocument()
+    expect(screen.getByText('Agent')).toBeInTheDocument()
+    expect(screen.getByText('Token')).toBeInTheDocument()
     expect(queue).not.toHaveTextContent('secret-token-name')
     expect(queue).not.toHaveTextContent('private-agent-principal')
 
@@ -558,10 +558,10 @@ describe('TideAtlas controls and viewport', () => {
     mockAtlas([view(2, null)])
     const event = { id: 1, event_type: 'memory_access', created_at: new Date().toISOString(), payload: { path: 'A.md', action: 'explicit_read', scope_kind: 'custom-principal', scope_id: 'private-principal' } }
     const rendered = render(<TideAtlas events={[event]} />)
-    const label = screen.getByText(/^Scope · [a-f0-9]{8}$/).textContent
-    expect(screen.queryByText(/private-principal|custom-principal/)).not.toBeInTheDocument()
+    expect(screen.getByText('Scope')).toBeInTheDocument()
+    expect(screen.queryByText(/private-principal|custom-principal|[a-f0-9]{8}/)).not.toBeInTheDocument()
     rendered.rerender(<TideAtlas events={[{ ...event, id: 2 }]} />)
-    expect(screen.getByText(label!)).toBeInTheDocument()
+    expect(screen.getByText('Scope')).toBeInTheDocument()
   })
 
   it('formats activity values without exposing raw event names', () => {

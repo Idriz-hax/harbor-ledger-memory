@@ -28,10 +28,9 @@ export const topLevelFolder = (scope: string) => scope.split('/').filter(Boolean
 const stableHash = (value: string) => [...value].reduce((hash, character) => ((hash * 31) + character.charCodeAt(0)) >>> 0, 2166136261)
 
 const activityScope = (event: Activity) => {
-  const { scope_kind: kind, scope_id: id } = event.payload
+  const { scope_kind: kind } = event.payload
   if (typeof kind !== 'string' || !kind) return null
-  const label = kind === 'agent' ? 'Agent' : kind === 'token' ? 'Token' : 'Scope'
-  return typeof id === 'string' && id ? `${label} · ${stableHash(id).toString(16).padStart(8, '0')}` : label
+  return kind === 'agent' ? 'Agent' : kind === 'token' ? 'Token' : 'Scope'
 }
 
 /** Stable, high-contrast colors keep a folder recognizable across view changes. */
