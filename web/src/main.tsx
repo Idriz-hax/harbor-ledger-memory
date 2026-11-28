@@ -391,6 +391,8 @@ type GraphSnapshot = { nodes: GraphNodeData[]; edges: GraphEdgeData[]; generatio
 type PathSegment = { source: string; target: string; edge_type?: string; traversal_direction?: 'forward' | 'backward' }
 type GraphPhase = 'loading' | 'ready' | 'error'
 type AnyCollection = ReturnType<Core['elements']>
+type PulseRouteSegment = { edge: AnyCollection; className: string; reverse: boolean; departure: AnyCollection; arrival: AnyCollection; transitClass: string }
+type GraphPulse = { cancelled: boolean; motionDisabled: boolean; route: PulseRouteSegment[]; terminal: AnyCollection | null; nodeClass?: string; nodeEles: AnyCollection | null; edgeEles: AnyCollection | null; cleanupTimer: number | null }
 
 /* Live trails advance one real graph edge at a time, then briefly mark the
    destination before returning every element to its ordinary category colour. */
@@ -451,6 +453,7 @@ const convexHull = (points: Position[]) => {
     hull.push(point)
     return hull
   }, [])
+
   const lower = build(sorted)
   const upper = build([...sorted].reverse())
   return [...lower.slice(0, -1), ...upper.slice(0, -1)]
@@ -506,7 +509,7 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
   const pendingEvents = useRef<Activity[]>([])
   /* Most recent flow event — replayed after rebuilds so refreshed nodes stay highlighted. */
   const lastFlowEvent = useRef<Activity | null>(null)
-  const pulse = useRef<{ cancelled: boolean; nodeEles: AnyCollection | null; edgeEles: AnyCollection | null; cleanupTimer: number | null } | null>(null)
+  const pulse = useRef<GraphPulse | null>(null)
   const alive = useRef(true)
   const unmounting = useRef(false)
   /* Monotonic fetch sequence: only the latest graph fetch may commit state,
@@ -526,10 +529,49 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
       const current = pulse.current
       if (current) {
         current.cancelled = true
-        current.nodeEles?.stop()
-        current.edgeEles?.stop()
+        current.nodeEles?.stop().removeClass(NODE_ACTIVITY_CLASSES)
+        current.edgeEles?.stop().removeClass(FLOW_EDGE_CLASSES)
+        cy.current?.nodes().removeClass(TRANSIT_NODE_CLASSES)
         if (current.cleanupTimer !== null) window.clearTimeout(current.cleanupTimer)
       }
+    }
+  }, [])
+
+  useEffect(() => {
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+    if (!media) return
+    const stopPulse = () => {
+      if (!media.matches) return
+      const current = pulse.current
+      if (!current) return
+      current.motionDisabled = true
+      current.nodeEles?.stop()
+      current.edgeEles?.stop()
+      const core = cy.current
+      if (!core) return
+      core.batch(() => current.route.forEach(segment => {
+        if (segment.departure.length) segment.departure.addClass(segment.transitClass)
+        segment.edge.addClass(segment.className)
+        segment.arrival.addClass(segment.transitClass)
+      }))
+      if (current.terminal?.length && current.nodeClass) current.terminal.addClass(current.nodeClass)
+      current.nodeEles = current.terminal
+      current.edgeEles = core.edges().filter(edge => edge.hasClass('path-active'))
+      if (current.cleanupTimer === null) current.cleanupTimer = window.setTimeout(() => {
+        core.batch(() => {
+          current.nodeEles?.removeClass(NODE_ACTIVITY_CLASSES)
+          current.edgeEles?.removeClass(FLOW_EDGE_CLASSES)
+          core.nodes().removeClass(TRANSIT_NODE_CLASSES)
+        })
+        if (pulse.current === current) pulse.current = null
+      }, TRAIL_HOLD_MS)
+    }
+    if (media.addEventListener) media.addEventListener('change', stopPulse)
+    else media.addListener?.(stopPulse)
+    stopPulse()
+    return () => {
+      if (media.removeEventListener) media.removeEventListener('change', stopPulse)
+      else media.removeListener?.(stopPulse)
     }
   }, [])
 
@@ -562,7 +604,7 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
 
   /* --- Live activity playback: traverse the real route in order, leave a
       brief trail, then illuminate only the terminal note. --- */
-  const startPulse = useCallback((core: Core, route: Array<{ edge: AnyCollection; className: string; reverse: boolean; departure: AnyCollection; arrival: AnyCollection; transitClass: string }>, terminal: AnyCollection | null, nodeClass?: string) => {
+  const startPulse = useCallback((core: Core, route: PulseRouteSegment[], terminal: AnyCollection | null, nodeClass?: string) => {
     const prev = pulse.current
     if (prev) {
       prev.cancelled = true
@@ -570,17 +612,17 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
       prev.edgeEles?.stop()
       if (prev.cleanupTimer !== null) window.clearTimeout(prev.cleanupTimer)
     }
-    const handle = { cancelled: false, nodeEles: null as AnyCollection | null, edgeEles: null as AnyCollection | null, cleanupTimer: null as number | null }
-    pulse.current = handle
     const motionDuration = prefersReducedMotion() ? 0 : PULSE_MS
+    const handle: GraphPulse = { cancelled: false, motionDisabled: motionDuration === 0, route, terminal, nodeClass, nodeEles: null, edgeEles: null, cleanupTimer: null }
+    pulse.current = handle
     const finish = () => {
       if (handle.cancelled) return
       if (terminal?.length && nodeClass) {
         terminal.addClass(nodeClass)
-         terminal.animate({ style: { width: 25 }, duration: motionDuration, easing: 'ease-out' })
         handle.nodeEles = terminal
       }
       handle.edgeEles = core.edges().filter(edge => edge.hasClass('path-active'))
+      if (handle.cleanupTimer !== null) return
       handle.cleanupTimer = window.setTimeout(() => {
         if (handle.cancelled) return
         core.batch(() => {
@@ -591,8 +633,27 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
         if (pulse.current === handle) pulse.current = null
       }, TRAIL_HOLD_MS)
     }
+    if (motionDuration === 0) {
+      core.batch(() => route.forEach(segment => {
+        if (!segment.edge.length) return
+        if (segment.departure.length) segment.departure.addClass(segment.transitClass)
+        segment.edge.addClass(segment.className)
+        segment.arrival.addClass(segment.transitClass)
+      }))
+      finish()
+      return
+    }
     const step = (index: number) => {
       if (handle.cancelled) return
+      if (handle.motionDisabled || prefersReducedMotion()) {
+        core.batch(() => route.slice(index).forEach(segment => {
+          if (segment.departure.length) segment.departure.addClass(segment.transitClass)
+          segment.edge.addClass(segment.className)
+          segment.arrival.addClass(segment.transitClass)
+        }))
+        finish()
+        return
+      }
       const segment = route[index]
       if (!segment) { finish(); return }
       if (index === 0) segment.departure.addClass(segment.transitClass)
@@ -1012,9 +1073,6 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
       setSelectedPath(node.id())
       cy.current?.nodes().removeClass('focused')
       node.addClass('focused')
-       if (!prefersReducedMotion()) node.animate({ position: { x: node.position('x') + 5, y: node.position('y') + 5 }, duration: 100 }, () => {
-         node.animate({ position: { x: node.position('x') - 5, y: node.position('y') - 5 }, duration: 100 })
-       })
     })
 
     /* Replay events that arrived before this core existed, then replay the most

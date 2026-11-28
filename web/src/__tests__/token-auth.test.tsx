@@ -490,7 +490,7 @@ describe('App shell semantics', () => {
     render(<App />)
     expect(await screen.findByText('reconnecting')).toBeInTheDocument()
     await waitFor(() => expect(MockEventSource.instances.length).toBeGreaterThan(0))
-    act(() => MockEventSource.instances.at(-1)?.onopen?.())
+    act(() => MockEventSource.instances[MockEventSource.instances.length - 1]?.onopen?.())
     expect(await screen.findByText('activity connected')).toBeInTheDocument()
   })
 })

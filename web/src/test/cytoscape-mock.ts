@@ -11,6 +11,8 @@ export type MockAnimation = {
   ids: string[]
   style: Record<string, unknown>
   duration?: number
+  complete?: () => void
+  cancelled?: boolean
 }
 
 type MockEl = {
@@ -90,18 +92,27 @@ export class MockCollection {
      and returns the collection like the real API. */
   animate(options: { style?: Record<string, unknown>; duration?: number; complete?: () => void }) {
     if (this.els.length > 0) {
-      cytoscapeMock.animations.push({
+      const animation: MockAnimation = {
         ids: this.els.map((el) => String(el.data.id)),
         style: { ...(options.style ?? {}) },
         duration: options.duration,
-      })
+        complete: options.complete,
+      }
+      cytoscapeMock.animations.push(animation)
+      if (cytoscapeMock.asyncAnimations) cytoscapeMock.pendingAnimations.push(animation)
+      else options.complete?.()
     }
-    options.complete?.()
     return this
   }
 
   stop() {
-    cytoscapeMock.stopCalls.push(this.els.map(el => String(el.data.id)))
+    const ids = this.els.map(el => String(el.data.id))
+    cytoscapeMock.stopCalls.push(ids)
+    const stopped = new Set(ids)
+    for (const animation of cytoscapeMock.pendingAnimations) {
+      if (animation.ids.some(id => stopped.has(id))) animation.cancelled = true
+    }
+    cytoscapeMock.pendingAnimations = cytoscapeMock.pendingAnimations.filter(animation => !animation.cancelled)
     return this
   }
 
@@ -148,6 +159,8 @@ export const cytoscapeMock = {
   destroyCalls: 0,
   zoomCalls: [] as number[],
   animations: [] as MockAnimation[],
+  asyncAnimations: false,
+  pendingAnimations: [] as MockAnimation[],
   styleRemovals: [] as { ids: string[]; properties: string }[],
   stopCalls: [] as string[][],
   layoutCalls: [] as Record<string, unknown>[],
@@ -182,6 +195,14 @@ export const cytoscapeMock = {
     this.layoutStopCallbacks[this.layoutStopCallbacks.length - 1]?.()
   },
 
+  completeNextAnimation() {
+    this.pendingAnimations.shift()?.complete?.()
+  },
+
+  completeAnimation(animation: MockAnimation) {
+    if (!animation.cancelled) animation.complete?.()
+  },
+
   edgeIds(): string[] {
     return (this.current?.els ?? []).filter(isEdge).map((el) => String(el.data.id))
   },
@@ -204,6 +225,8 @@ export const cytoscapeMock = {
     this.destroyCalls = 0
     this.zoomCalls = []
     this.animations = []
+    this.asyncAnimations = false
+    this.pendingAnimations = []
     this.styleRemovals = []
     this.stopCalls = []
     this.layoutCalls = []

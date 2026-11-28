@@ -144,6 +144,72 @@ describe('LiveTraversalController', () => {
     vi.useRealTimers()
   })
 
+  it('keeps bounded semantic cues static when reduced motion is enabled mid-trace', () => {
+    vi.useFakeTimers()
+    cytoscapeMock.asyncAnimations = true
+    const core = createMockCore({ elements: [
+      { data: { id: 'one' } }, { data: { id: 'two' } },
+      { data: { id: 'edge', source: 'one', target: 'two', edge_type: 'links_to' } },
+    ] })
+    const controller = new LiveTraversalController(core as never, {
+      edgeIdForEvent: () => 'edge',
+      reducedMotion: false,
+    })
+    controller.apply({ trace_id: 'motion-change', sequence: 1, mode: 'read', node_path: 'two', source_path: 'one', target_path: 'two', edge_type: 'links_to' })
+    vi.advanceTimersByTime(350)
+    expect(cytoscapeMock.classesFor('edge')).toContain('traversal-forward')
+    expect(cytoscapeMock.pendingAnimations).toHaveLength(1)
+
+    controller.setReducedMotion(true)
+    expect(cytoscapeMock.classesFor('two')).toContain('traversal-read')
+    expect(cytoscapeMock.classesFor('edge')).toContain('traversal-forward')
+    expect(cytoscapeMock.stopCalls).toContainEqual(['edge'])
+    controller.apply({ trace_id: 'new-static', sequence: 1, mode: 'write', node_path: 'one', source_path: 'one', target_path: 'two', edge_type: 'links_to' })
+    vi.advanceTimersByTime(350)
+    expect(cytoscapeMock.classesFor('one')).toContain('traversal-write')
+    expect(cytoscapeMock.animations).toHaveLength(1)
+    vi.advanceTimersByTime(1200)
+    expect(cytoscapeMock.classesFor('two')).not.toContain('traversal-read')
+    expect(cytoscapeMock.classesFor('edge')).toEqual([])
+    controller.dispose()
+    vi.useRealTimers()
+  })
+
+  it('removes only the replaced trace owner from overlapping cues', () => {
+    vi.useFakeTimers()
+    const core = createMockCore({ elements: [{ data: { id: 'same' } }] })
+    const controller = new LiveTraversalController(core as never, { reducedMotion: true })
+    controller.apply({ trace_id: 'old', sequence: 1, mode: 'read', node_path: 'same' })
+    vi.advanceTimersByTime(350)
+    controller.apply({ trace_id: 'new', sequence: 1, mode: 'write', node_path: 'same' })
+    vi.advanceTimersByTime(350)
+    vi.advanceTimersByTime(850)
+    expect(cytoscapeMock.classesFor('same')).toContain('traversal-write')
+    expect(cytoscapeMock.classesFor('same')).not.toContain('traversal-read')
+    controller.dispose()
+    vi.useRealTimers()
+  })
+
+  it('cancels pending animations and clears owned cues on disposal', () => {
+    vi.useFakeTimers()
+    cytoscapeMock.asyncAnimations = true
+    const core = createMockCore({ elements: [
+      { data: { id: 'one' } }, { data: { id: 'two' } },
+      { data: { id: 'edge', source: 'one', target: 'two', edge_type: 'links_to' } },
+    ] })
+    const controller = new LiveTraversalController(core as never, { edgeIdForEvent: () => 'edge' })
+    controller.apply({ trace_id: 'dispose', sequence: 1, mode: 'read', node_path: 'two', source_path: 'one', target_path: 'two', edge_type: 'links_to' })
+    vi.advanceTimersByTime(350)
+    const animation = cytoscapeMock.animations[0]
+    controller.dispose()
+
+    expect(cytoscapeMock.classesFor('two')).not.toContain('traversal-read')
+    expect(animation.cancelled).toBe(true)
+    cytoscapeMock.completeAnimation(animation)
+    expect(cytoscapeMock.classesFor('two')).not.toContain('traversal-read')
+    vi.useRealTimers()
+  })
+
   it('colors write traversal edges amber independently from read edges', () => {
     vi.useFakeTimers()
     const core = createMockCore({ elements: [

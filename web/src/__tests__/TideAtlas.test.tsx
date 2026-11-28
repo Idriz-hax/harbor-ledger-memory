@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { TideAtlas, activityTarget, folderGroupColor, idleFloatOffset, nodeMotionPhase, readableActivityType, relativeActivityTime, topLevelFolder } from '../TideAtlas'
+import { TideAtlas, activityTarget, folderGroupColor, readableActivityType, relativeActivityTime, topLevelFolder } from '../TideAtlas'
 import { cytoscapeMock, emitMockEvent, setMockZoom } from '../test/cytoscape-mock'
 
 const cluster = (id: string, scope: string, label = id) => ({ id, label, kind: 'file', type_counts: { file: 1 }, member_count: 1, scope })
@@ -104,28 +104,34 @@ describe('TideAtlas controls and viewport', () => {
     expect(cytoscapeMock.destroyCalls).toBe(0)
     expect(cytoscapeMock.positionFor('harbor')).toEqual(position)
   })
+  it('keeps an active chart cue static for its bounded lifetime when reduced motion is enabled', async () => {
+    const listeners: Array<(event: Event) => void> = []
+    const media = {
+      matches: false,
+      media: '(prefers-reduced-motion: reduce)',
+      addEventListener: (_type: string, listener: (event: Event) => void) => listeners.push(listener),
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+    }
+    vi.stubGlobal('matchMedia', vi.fn(() => media))
+    mockAtlas([{ ...view(2, null, [cluster('harbor', 'AI/Harbor.md')]), edges: [] }])
+    const rendered = render(<TideAtlas events={[]} />)
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('harbor'))
+    rendered.rerender(<TideAtlas events={[{ id: 12, event_type: 'memory_access', created_at: new Date().toISOString(), payload: { path: 'AI/Harbor.md', action: 'explicit_read' } }]} />)
+    await waitFor(() => expect(cytoscapeMock.classesFor('harbor')).toContain('activity-read'))
+    media.matches = true
+    await act(async () => listeners.forEach(listener => listener(new Event('change'))))
+    expect(cytoscapeMock.classesFor('harbor')).toContain('activity-read')
+    expect(cytoscapeMock.stopCalls.some(ids => ids.includes('harbor'))).toBe(true)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 950)) })
+    expect(cytoscapeMock.classesFor('harbor')).not.toContain('activity-read')
+  })
   it('assigns stable accessible colors by top-level folder', () => {
     expect(topLevelFolder('AI/Notes/Harbor.md')).toBe('AI')
     expect(topLevelFolder('/')).toBe('(root)')
     expect(folderGroupColor('AI')).toBe(folderGroupColor('AI'))
     expect(folderGroupColor('AI')).not.toBe(folderGroupColor('Projects'))
-  })
-
-  it('assigns motion phases from node identity rather than label length', () => {
-    expect(nodeMotionPhase('one')).not.toEqual(nodeMotionPhase('two'))
-    expect(nodeMotionPhase('abc')).not.toEqual(nodeMotionPhase('xyz'))
-  })
-
-  it('keeps idle float subtle and on long, node-specific periods', () => {
-    const phase = nodeMotionPhase('harbor')
-    const samples = Array.from({ length: 240 }, (_, index) => idleFloatOffset('harbor', index / 10))
-    expect(phase.periodX).toBeGreaterThanOrEqual(20)
-    expect(phase.periodX).toBeLessThanOrEqual(35)
-    expect(phase.periodY).toBeGreaterThanOrEqual(20)
-    expect(phase.periodY).toBeLessThanOrEqual(35)
-    expect(Math.max(...samples.map(sample => Math.abs(sample.x)))).toBeLessThanOrEqual(0.75)
-    expect(Math.max(...samples.map(sample => Math.abs(sample.y)))).toBeLessThanOrEqual(0.75)
-    expect(idleFloatOffset('harbor', phase.periodX)).toEqual(expect.objectContaining({ x: expect.closeTo(idleFloatOffset('harbor', 0).x, 10) }))
   })
 
   it('fits the initial graph once after all first-view nodes render', async () => {
@@ -569,6 +575,7 @@ describe('TideAtlas controls and viewport', () => {
     mockAtlas([view(2, null, [cluster('one', 'AI/One.md')])])
     render(<TideAtlas events={[{ id: 1, event_type: 'memory_access', created_at: new Date().toISOString(), payload: { path: 'AI/One.md', action: 'explicit_read' } }]} />)
     await waitFor(() => expect(cytoscapeMock.classesFor('one')).toContain('activity-read'))
+    expect(cytoscapeMock.animations).toHaveLength(0)
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 950)) })
     expect(cytoscapeMock.classesFor('one')).not.toContain('activity-read')
   })
@@ -591,16 +598,35 @@ describe('TideAtlas controls and viewport', () => {
   })
 
   it('clears all prior inline cue styles when a newer event replaces it', async () => {
+    cytoscapeMock.asyncAnimations = true
     mockAtlas([{ ...view(2, null, [cluster('one', 'AI/One.md'), cluster('two', 'AI/Two.md')]), edges: [{ id: 'lane', source: 'one', target: 'two', weight: 1 }] }])
     const rendered = render(<TideAtlas events={[{ id: 9, event_type: 'memory_access', created_at: new Date().toISOString(), payload: { path: 'AI/One.md', action: 'explicit_read' } }]} />)
     await waitFor(() => expect(cytoscapeMock.classesFor('one')).toContain('activity-read'))
     rendered.rerender(<TideAtlas events={[{ id: 10, event_type: 'memory_access', created_at: new Date().toISOString(), payload: { path: 'AI/Two.md', action: 'explicit_read' } }]} />)
     await waitFor(() => expect(cytoscapeMock.classesFor('two')).toContain('activity-read'))
+    const stoppedAnimation = cytoscapeMock.animations.find(animation => animation.ids.includes('one'))!
     expect(cytoscapeMock.classesFor('one')).not.toContain('activity-read')
     expect(cytoscapeMock.styleRemovals).toContainEqual(expect.objectContaining({ ids: expect.arrayContaining(['one', 'two']), properties: 'opacity border-width' }))
     expect(cytoscapeMock.styleRemovals).toContainEqual({ ids: ['lane'], properties: 'opacity border-width' })
     expect(cytoscapeMock.stopCalls).toContainEqual(expect.arrayContaining(['one', 'two']))
     expect(cytoscapeMock.stopCalls).toContainEqual(['lane'])
+    cytoscapeMock.completeAnimation(stoppedAnimation)
+    expect(cytoscapeMock.classesFor('one')).not.toContain('activity-read')
+  })
+
+  it('cleans an active chart cue when refresh replaces its graph view', async () => {
+    cytoscapeMock.asyncAnimations = true
+    mockAtlas([
+      { ...view(2, null, [cluster('one', 'AI/One.md')]), edges: [] },
+      { ...view(2, null, [cluster('two', 'AI/Two.md')]), edges: [] },
+    ])
+    render(<TideAtlas events={[{ id: 20, event_type: 'memory_access', created_at: new Date().toISOString(), payload: { path: 'AI/One.md', action: 'explicit_read' } }]} />)
+    await waitFor(() => expect(cytoscapeMock.classesFor('one')).toContain('activity-read'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan' }))
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('two'))
+    expect(cytoscapeMock.classesFor('one')).not.toContain('activity-read')
+    expect(cytoscapeMock.stopCalls).toContainEqual(expect.arrayContaining(['one']))
   })
 
   it('uses stable scope labels without displaying unknown principals', () => {

@@ -55,7 +55,16 @@ export class LiveTraversalController {
 
   constructor(private readonly core: Core, private readonly options: LiveTraversalOptions = {}) {}
 
-  setReducedMotion(reducedMotion: boolean) { this.options.reducedMotion = reducedMotion }
+  setReducedMotion(reducedMotion: boolean) {
+    if (this.options.reducedMotion === reducedMotion) return
+    this.options.reducedMotion = reducedMotion
+    if (reducedMotion) for (const [traceId, trace] of this.traces) for (const pulse of trace.pulses) {
+      for (const [id, classes] of pulse.elements) {
+        if ([...classes].some(className => className.startsWith('traversal-forward'))) this.core.getElementById(id).stop()
+      }
+      this.clearPulseStyle(traceId, pulse)
+    }
+  }
 
   apply(event: LiveTraversalEvent) {
     if (this.disposed || !event.trace_id || !Number.isFinite(event.sequence)) return
@@ -239,7 +248,7 @@ export class LiveTraversalController {
     this.disposed = true
     if (this.pump !== null) window.clearTimeout(this.pump)
     this.pump = null
-    for (const traceId of this.traces.keys()) this.clearTrace(traceId)
+    for (const traceId of this.traces.keys()) this.clearTrace(traceId, true)
     this.traces.clear()
     this.queues.clear()
     this.sequences.clear()
@@ -279,13 +288,14 @@ export class LiveTraversalController {
     pulse.elements.get(id)?.delete(className)
   }
 
-  private clearPulse(traceId: string, pulse: Pulse) {
+  private clearPulse(traceId: string, pulse: Pulse, stopAnimations = false) {
     const trace = this.traces.get(traceId)
     if (!trace || !trace.pulses.delete(pulse)) return
     if (pulse.haloTimer !== null) window.clearTimeout(pulse.haloTimer)
     if (pulse.pulseTimer !== null) window.clearTimeout(pulse.pulseTimer)
     for (const [id, classes] of pulse.elements) {
       const element = this.core.getElementById(id)
+      if (stopAnimations && [...classes].some(className => className.startsWith('traversal-forward'))) element.stop()
       classes.forEach(className => {
         const key = `${id}:${className}`
         const owners = this.classOwners.get(key)
@@ -306,9 +316,9 @@ export class LiveTraversalController {
     }
   }
 
-  private clearTrace(traceId: string) {
+  private clearTrace(traceId: string, stopAnimations = false) {
     const trace = this.traces.get(traceId)
     if (!trace) return
-    for (const pulse of [...trace.pulses]) this.clearPulse(traceId, pulse)
+    for (const pulse of [...trace.pulses]) this.clearPulse(traceId, pulse, stopAnimations)
   }
 }

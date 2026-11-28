@@ -219,23 +219,6 @@ const applyView = (instance: Core, view: GraphView, layoutSeed?: string | number
 }
 
 const coastHash = (value: string) => [...value].reduce((acc, char) => ((acc * 31) + char.charCodeAt(0)) >>> 0, 2166136261)
-export const nodeMotionPhase = (id: string) => {
-  const hash = coastHash(`tide-motion:${id}`)
-  return {
-    x: (hash % 628) / 100,
-    y: ((hash >>> 8) % 628) / 100,
-    periodX: 20 + (hash % 16),
-    periodY: 20 + ((hash >>> 12) % 16),
-  }
-}
-
-export const idleFloatOffset = (id: string, seconds: number) => {
-  const phase = nodeMotionPhase(id)
-  return {
-    x: Math.sin((seconds / phase.periodX) * Math.PI * 2 + phase.x) * 0.75,
-    y: Math.sin((seconds / phase.periodY) * Math.PI * 2 + phase.y) * 0.75,
-  }
-}
 
 /* A deterministic, bounded coastline: fixed segments keep the overlay calm and cheap. */
 const coastPath = (radius: number, key: string) => {
@@ -290,7 +273,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const levelDebounceRef = useRef<number | null>(null)
   const initialWholeVaultLayoutRef = useRef(false)
   const suppressViewportHandlingRef = useRef(false)
-  const pulseRef = useRef<{ cancelled: boolean; elements: ReturnType<Core['elements']>[]; timer: number | null } | null>(null)
+  const pulseRef = useRef<{ cancelled: boolean; motionDisabled: boolean; eventId: number; view: GraphView; elements: ReturnType<Core['elements']>[]; timer: number | null } | null>(null)
   const draggingRef = useRef(new Set<string>())
   const restingPositionsRef = useRef<Record<string, { x: number; y: number }>>({})
   const dragSamplesRef = useRef(new Map<string, { x: number; y: number; time: number }[]>())
@@ -548,6 +531,16 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
 
   useEffect(() => { traversalControllerRef.current?.setReducedMotion(reducedMotion) }, [reducedMotion])
 
+  useEffect(() => {
+    if (!reducedMotion) return
+    const current = pulseRef.current
+    if (!current) return
+    current.motionDisabled = true
+    current.elements.forEach(elements => {
+      elements.stop().removeStyle('opacity border-width')
+    })
+  }, [reducedMotion])
+
   /* Traversal is deliberately separate from the activity history stream. */
   useEffect(() => {
     if (publicGraphOnly) return
@@ -585,8 +578,18 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
      work happens here: activity is a visual signal layered over stable positions. */
   useEffect(() => {
     const instance = coreRef.current
-    if (!instance || !view || !events.length) return
+    if (!instance || !view) return
     const latest = [...events].reverse().find(event => event.event_type === 'memory_access')
+    const previous = pulseRef.current
+    if (previous && (previous.view !== view || previous.eventId !== latest?.id)) {
+      previous.cancelled = true
+      if (previous.timer !== null) window.clearTimeout(previous.timer)
+      previous.elements.forEach(elements => {
+        elements.stop().removeStyle('opacity border-width')
+        elements.removeClass('activity-glow activity-read activity-write activity-scan activity-propose activity-default activity-beacon route-trace route-read route-write route-scan route-propose route-default')
+      })
+      pulseRef.current = null
+    }
     if (!latest) return
     if (lastEventId.current === latest.id) return
     const payload = latest.payload as Record<string, string>
@@ -609,10 +612,10 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
         elements.removeClass('activity-glow activity-read activity-write activity-scan activity-propose activity-default activity-beacon route-trace route-read route-write route-scan route-propose route-default')
       })
     }
-    const handle = { cancelled: false, elements: [routeNodes, routeEdges], timer: null as number | null }
-    pulseRef.current = handle
-    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    const reduced = reducedMotionRef.current
     const duration = reduced ? 0 : 260
+    const handle = { cancelled: false, motionDisabled: reduced, eventId: latest.id, view, elements: [routeNodes, routeEdges], timer: null as number | null }
+    pulseRef.current = handle
     matches.addClass('activity-glow')
     routeNodes.addClass('route-trace')
     routeEdges.addClass('route-trace')
@@ -620,16 +623,20 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     matches.addClass(`activity-${kind}`)
     routeEdges.addClass(`route-${kind}`)
     if (kind === 'write' || kind === 'scan') matches.addClass('activity-beacon')
-    routeNodes.animate({ style: { opacity: 1 } as Record<string, unknown>, duration })
-    routeEdges.animate({ style: { opacity: 1 } as Record<string, unknown>, duration })
-    if (kind === 'write' || kind === 'scan') {
+    if (!reduced) {
+      routeNodes.animate({ style: { opacity: 1 } as Record<string, unknown>, duration })
+      routeEdges.animate({ style: { opacity: 1 } as Record<string, unknown>, duration })
+    }
+    if (!reduced && (kind === 'write' || kind === 'scan')) {
       matches.animate({ style: { 'border-width': 6, opacity: 0.65 } as Record<string, unknown>, duration })
     }
     const midTimer = window.setTimeout(() => {
       if (handle.cancelled) return
-      routeNodes.animate({ style: { opacity: 1 } as Record<string, unknown>, duration })
-      routeEdges.animate({ style: { opacity: 0.4 } as Record<string, unknown>, duration })
-      if (kind === 'write' || kind === 'scan') matches.animate({ style: { 'border-width': 2, opacity: 1 } as Record<string, unknown>, duration })
+      if (!handle.motionDisabled && !reducedMotionRef.current) {
+        routeNodes.animate({ style: { opacity: 1 } as Record<string, unknown>, duration })
+        routeEdges.animate({ style: { opacity: 0.4 } as Record<string, unknown>, duration })
+        if (kind === 'write' || kind === 'scan') matches.animate({ style: { 'border-width': 2, opacity: 1 } as Record<string, unknown>, duration })
+      }
     }, duration)
     handle.timer = window.setTimeout(() => {
       if (handle.cancelled) return
