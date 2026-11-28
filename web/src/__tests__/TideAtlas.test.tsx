@@ -515,6 +515,42 @@ describe('TideAtlas controls and viewport', () => {
     await waitFor(() => expect(cytoscapeMock.classesFor('one')).toContain('activity-glow'))
   })
 
+  it('highlights memory reads with read classes and promptly cleans up for reduced motion', async () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, media: '(prefers-reduced-motion: reduce)', addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() })))
+    mockAtlas([view(2, null, [cluster('one', 'AI/One.md')])])
+    render(<TideAtlas events={[{ id: 1, event_type: 'memory_access', created_at: new Date().toISOString(), payload: { path: 'AI/One.md', action: 'explicit_read' } }]} />)
+    await waitFor(() => expect(cytoscapeMock.classesFor('one')).toContain('activity-read'))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 950)) })
+    expect(cytoscapeMock.classesFor('one')).not.toContain('activity-read')
+  })
+
+  it('removes transient route styles and classes after a read cue', async () => {
+    mockAtlas([{ ...view(2, null, [cluster('one', 'AI/One.md'), cluster('two', 'AI/Two.md')]), edges: [{ id: 'lane', source: 'one', target: 'two', weight: 1 }] }])
+    const rendered = render(<TideAtlas events={[]} />)
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('one'))
+    rendered.rerender(<TideAtlas events={[{ id: 9, event_type: 'memory_access', created_at: new Date().toISOString(), payload: { path: 'AI/One.md', action: 'explicit_read' } }]} />)
+    await waitFor(() => expect(cytoscapeMock.classesFor('one')).toContain('activity-read'))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 950)) })
+    expect(cytoscapeMock.classesFor('one')).not.toContain('activity-read')
+    expect(cytoscapeMock.classesFor('one')).not.toContain('activity-glow')
+    expect(cytoscapeMock.classesFor('lane')).not.toContain('route-read')
+    expect(cytoscapeMock.classesFor('lane')).not.toContain('route-trace')
+    expect(cytoscapeMock.styleRemovals).toEqual(expect.arrayContaining([
+      expect.objectContaining({ ids: expect.arrayContaining(['one', 'two']), properties: 'opacity border-width' }),
+      expect.objectContaining({ ids: ['lane'], properties: 'opacity border-width' }),
+    ]))
+  })
+
+  it('clears all prior inline cue styles when a newer event replaces it', async () => {
+    mockAtlas([{ ...view(2, null, [cluster('one', 'AI/One.md'), cluster('two', 'AI/Two.md')]), edges: [{ id: 'lane', source: 'one', target: 'two', weight: 1 }] }])
+    const rendered = render(<TideAtlas events={[{ id: 9, event_type: 'memory_access', created_at: new Date().toISOString(), payload: { path: 'AI/One.md', action: 'explicit_read' } }]} />)
+    await waitFor(() => expect(cytoscapeMock.classesFor('one')).toContain('activity-read'))
+    rendered.rerender(<TideAtlas events={[{ id: 10, event_type: 'memory_access', created_at: new Date().toISOString(), payload: { path: 'AI/Two.md', action: 'explicit_read' } }]} />)
+    await waitFor(() => expect(cytoscapeMock.classesFor('two')).toContain('activity-read'))
+    expect(cytoscapeMock.classesFor('one')).not.toContain('activity-read')
+    expect(cytoscapeMock.styleRemovals).toContainEqual(expect.objectContaining({ ids: expect.arrayContaining(['one', 'two', 'lane']), properties: 'opacity border-width' }))
+  })
+
   it('uses stable scope labels without displaying unknown principals', () => {
     mockAtlas([view(2, null)])
     const event = { id: 1, event_type: 'memory_access', created_at: new Date().toISOString(), payload: { path: 'A.md', action: 'explicit_read', scope_kind: 'custom-principal', scope_id: 'private-principal' } }

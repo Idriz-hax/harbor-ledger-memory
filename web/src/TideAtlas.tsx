@@ -3,7 +3,7 @@ import cytoscape, { Core, StylesheetJson } from 'cytoscape'
 import { Alert, Box, Button, Drawer, IconButton, Paper, Stack, Tooltip, Typography, useMediaQuery } from '@mui/material'
 import { Add, CenterFocusStrong, Close, Fullscreen, Remove, Refresh, Shuffle } from '@mui/icons-material'
 import { api, type Activity } from './main'
-import { type ActivityKind } from './appTheme'
+import { activityColors, type ActivityKind } from './appTheme'
 import { MAX_ZOOM, MIN_ZOOM, viewLevelForZoom, type GraphView, type GraphCluster } from './graphView'
 import { buildCoastalPlacement, clearPositionOverrides, isIndexPath, loadPositionOverrides, savePositionOverride, settleOneHop, type Island } from './coastalLayout'
 import { LiveTraversalController, type LiveTraversalEvent } from './liveTraversal'
@@ -11,7 +11,8 @@ import { LiveTraversalController, type LiveTraversalEvent } from './liveTraversa
 type ViewState = { pan: { x: number; y: number }; zoom: number }
 
 /* Map event types to activity colour categories. */
-const eventToKind = (eventType: string): ActivityKind => {
+const eventToKind = (eventType: string, action?: unknown): ActivityKind => {
+  if (eventType === 'memory_access' && ['query_result', 'explicit_read'].includes(String(action))) return 'read'
   const t = eventType.toLowerCase()
   if (['read', 'query', 'retrieval', 'retrieve', 'get'].some(k => t.includes(k))) return 'read'
   if (['write', 'create', 'update', 'mutation', 'delete', 'insert'].some(k => t.includes(k))) return 'write'
@@ -143,22 +144,22 @@ const computeStyles = (): StylesheetJson => [
     'line-color': '#f4bd62', 'target-arrow-color': '#f4bd62', 'target-arrow-shape': 'triangle', 'arrow-scale': 1.2,
     opacity: 1, width: '3', 'line-style': 'dashed', 'line-dash-pattern': [8, 5], 'line-dash-offset': 0, 'z-index': 124,
   }},
-  { selector: 'node.activity-glow', style: {
-    'border-color': '#f5d889',
+  ...(['read', 'write', 'scan', 'propose', 'default'] as ActivityKind[]).map(kind => ({ selector: `node.activity-${kind}`, style: {
+    'border-color': activityColors[kind],
     'border-width': '4',
     'z-index': 120,
-  }},
+  }})),
   { selector: 'node.route-trace', style: {
     'border-width': '2.5',
     'z-index': 110,
   }},
-  { selector: 'edge.route-trace', style: {
-    'line-color': '#59d9b1',
+  ...(['read', 'write', 'scan', 'propose', 'default'] as ActivityKind[]).map(kind => ({ selector: `edge.route-${kind}`, style: {
+    'line-color': activityColors[kind],
     opacity: 1,
     width: '2.5',
     'line-style': 'dashed',
     'line-dash-pattern': [8, 5],
-  }},
+  }})),
   { selector: 'node.activity-beacon', style: {
     'border-color': '#e6bf69',
     'border-width': '3',
@@ -576,7 +577,13 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     const routeNodeIds = new Set([...targetIds, ...routeEdges.map(edge => String(edge.data('source'))), ...routeEdges.map(edge => String(edge.data('target')))])
     const routeNodes = instance.nodes().filter(node => routeNodeIds.has(node.id()))
     const prev = pulseRef.current
-    if (prev) { prev.cancelled = true; if (prev.timer !== null) window.clearTimeout(prev.timer); instance.elements().removeClass('activity-glow activity-beacon route-trace') }
+    if (prev) {
+      prev.cancelled = true
+      if (prev.timer !== null) window.clearTimeout(prev.timer)
+      prev.elements?.stop().removeStyle('opacity border-width')
+      instance.elements().removeStyle('opacity border-width')
+      instance.elements().removeClass('activity-glow activity-read activity-write activity-scan activity-propose activity-default activity-beacon route-trace route-read route-write route-scan route-propose route-default')
+    }
     const handle = { cancelled: false, elements: routeEdges, timer: null as number | null }
     pulseRef.current = handle
     const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
@@ -584,7 +591,9 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     matches.addClass('activity-glow')
     routeNodes.addClass('route-trace')
     routeEdges.addClass('route-trace')
-    const kind = eventToKind(latest.event_type)
+    const kind = eventToKind(latest.event_type, payload.action)
+    matches.addClass(`activity-${kind}`)
+    routeEdges.addClass(`route-${kind}`)
     if (kind === 'write' || kind === 'scan') matches.addClass('activity-beacon')
     routeNodes.animate({ style: { opacity: 1 } as Record<string, unknown>, duration })
     routeEdges.animate({ style: { opacity: 1 } as Record<string, unknown>, duration })
@@ -600,18 +609,25 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     handle.timer = window.setTimeout(() => {
       if (handle.cancelled) return
       window.clearTimeout(midTimer)
-       routeEdges.stop()
-       matches.removeClass('activity-glow activity-beacon')
+        routeEdges.stop()
+        routeNodes.removeStyle('opacity border-width')
+        routeEdges.removeStyle('opacity border-width')
+       matches.removeClass('activity-glow activity-read activity-write activity-scan activity-propose activity-default activity-beacon')
        routeNodes.removeClass('route-trace')
-       routeEdges.removeClass('route-trace')
+       routeEdges.removeClass('route-trace route-read route-write route-scan route-propose route-default')
        if (pulseRef.current === handle) pulseRef.current = null
-    }, reduced ? 0 : 900)
+     }, 900)
   }, [events, view])
 
   /* Cleanup pulse on unmount. */
   useEffect(() => () => {
     const prev = pulseRef.current
-    if (prev) { prev.cancelled = true; if (prev.timer !== null) window.clearTimeout(prev.timer); prev.elements?.stop() }
+    if (prev) {
+      prev.cancelled = true
+      if (prev.timer !== null) window.clearTimeout(prev.timer)
+      prev.elements?.stop().removeStyle('opacity border-width')
+      coreRef.current?.elements().removeStyle('opacity border-width').removeClass('activity-glow activity-read activity-write activity-scan activity-propose activity-default activity-beacon route-trace route-read route-write route-scan route-propose route-default')
+    }
   }, [])
 
   const zoomBy = (factor: number) => {
