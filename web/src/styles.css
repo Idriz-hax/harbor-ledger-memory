@@ -251,3 +251,57 @@ button:disabled, .Mui-disabled { opacity: .62; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* Atlas Control Room: the chart is the instrument; the other destinations are
+   ledgers. Keep the Harbor shell, but make those surfaces read as different work. */
+:root {
+  --paper: #242a28;
+  --paper-deep: #1b211f;
+  --accent: #d6a34d;
+  --amber: #e5b861;
+  --line: #414a43;
+}
+body { background: #151a18; }
+.app-sidebar { background: #171d1b; border-color: #343d37; }
+.app-brand-mark { color: var(--amber); border-color: #8c713f; }
+.app-primary-nav .app-nav-link.Mui-selected { background: rgba(214,163,77,.12); box-shadow: inset 3px 0 var(--amber); }
+.app-primary-nav .app-nav-link:hover { background: rgba(214,163,77,.08); }
+.app-main { max-width: 1840px; padding-top: 28px; gap: 16px; }
+.app-main > header { border: 0; padding: 0; margin: 0; }
+.app-main > header .MuiTypography-h1 { font-size: clamp(2rem, 3.4vw, 3rem); letter-spacing: -.035em; }
+.app-main:has(.atlas-workspace) > header { position: absolute; top: 31px; left: 250px; z-index: 2; pointer-events: none; }
+.app-main:has(.atlas-workspace) > header .MuiTypography-h1 { font-size: 1rem; font-family: "IBM Plex Mono", monospace; letter-spacing: .12em; text-transform: uppercase; color: #c9b98f; }
+.atlas-workspace { margin-top: 18px; }
+.tide-atlas { background-color: #171e20 !important; background-image: radial-gradient(rgba(153,174,164,.12) .65px, transparent .65px) !important; background-size: 18px 18px !important; border: 1px solid #46514c !important; box-shadow: 0 18px 50px rgba(0,0,0,.3) !important; }
+.tide-atlas > div[role="application"] { inset: 0 !important; }
+.atlas-controls, .atlas-legend { color: #e2e5dc !important; background: rgba(30,38,38,.96) !important; border-color: #4a5752 !important; box-shadow: 0 4px 14px rgba(0,0,0,.28) !important; }
+.atlas-controls .MuiIconButton-root { color: #e0e3dc !important; }
+.atlas-controls .MuiIconButton-root:hover { background: #343e3b !important; border-color: #d6a34d !important; }
+.atlas-legend .legend-heading { color: #aeb8af; }
+.atlas-legend .legend-item { color: #e2e5dc; }
+.atlas-feature-browser { margin: 12px 0 0; padding: 0 2px; }
+.activity-queue { margin-top: 10px; padding: 18px 20px; background: #1e2522; border: 1px solid #39443c !important; }
+.activity-queue-heading { border-color: #39443c; }
+.activity-queue-item { border-color: #39443c; }
+.settings-lede, .approvals-intro, .activity-history-heading { padding: 18px 22px; background: #202724; border: 1px solid #3b453d; }
+.settings-workspace-layout { margin-top: 0; padding: 0 22px 20px; background: #1b211f; border: 1px solid #343e37; border-top: 0; }
+.approvals-intro { border-bottom: 0; margin-bottom: 0; }
+.queue-total { color: #e5c783; border-color: #806b43; background: rgba(214,163,77,.08); }
+.write-card { margin: 0 22px; padding: 20px !important; background: #242b27 !important; border: 1px solid #414a41 !important; border-left: 3px solid #c89a4b !important; }
+.write-card-head { border-color: #414a41; }
+.write-diff pre { background: #191f1c !important; }
+.activity-history-screen { padding: 0 22px 22px; background: #1b211f; border: 1px solid #343e37; border-top: 0; }
+.activity-history-heading { margin-inline: -22px; }
+.activity-history-list { padding-left: 24px; }
+.activity-history-list h3 { color: #e0b35f; }
+.history-entry::before { background: #d6a34d; }
+.activity-history-list .audit-row, .activity-row { border-color: #39443c; }
+@media (max-width: 700px) {
+  .app-main:has(.atlas-workspace) > header { position: static; margin-bottom: -12px; }
+  .atlas-workspace { margin-top: 0; }
+  .tide-atlas { background-size: 14px 14px !important; }
+  .settings-workspace-layout { padding-inline: 14px; }
+  .write-card { margin-inline: 12px; padding: 16px !important; }
+  .activity-history-screen { padding-inline: 14px; }
+  .activity-history-heading { margin-inline: -14px; }
+}

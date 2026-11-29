@@ -69,7 +69,7 @@ const computeStyles = (): StylesheetJson => [
     'background-color': 'data(color)',
     'border-color': 'data(color)',
     'border-width': '1.5',
-    color: '#d9e0da',
+    color: '#e6e5dc',
     'font-family': '"IBM Plex Sans", sans-serif',
     'font-size': '9',
     width: '14',
@@ -109,7 +109,7 @@ const computeStyles = (): StylesheetJson => [
     'border-width': '2.5',
   }},
   { selector: 'edge', style: {
-    'line-color': 'rgba(154, 179, 174, 0.28)',
+    'line-color': 'rgba(126, 157, 148, 0.34)',
     width: '1',
     opacity: 0.4,
     'curve-style': 'straight',
@@ -129,7 +129,7 @@ const computeStyles = (): StylesheetJson => [
     'z-index': 98,
   }},
   { selector: 'edge.is-neighbor', style: {
-    'line-color': 'rgba(89, 217, 177, .65)',
+    'line-color': 'rgba(94, 194, 169, .78)',
     opacity: 0.9,
     width: '1.5',
   }},
