@@ -48,7 +48,7 @@ const { readFileSync } = (await import(fsSpecifier)) as { readFileSync: (path: s
 const css = readFileSync(`${process.cwd()}/src/styles.css`, 'utf8')
 
 /* Queue of GET /api/v1/writes bodies; the last entry repeats for later calls. */
-function mockWrites(lists: unknown[], options: { getWrites?: Failure; postWrites?: Failure; postFailures?: Record<number, Failure>; events?: unknown[] } = {}) {
+function mockWrites(lists: unknown[], options: { getWrites?: Failure; getActivity?: Failure; postWrites?: Failure; postFailures?: Record<number, Failure>; events?: unknown[] } = {}) {
   let listCalls = 0
   const calls: FetchCall[] = []
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -73,7 +73,7 @@ function mockWrites(lists: unknown[], options: { getWrites?: Failure; postWrites
       return { ok: true, json: async () => response ?? { ...pendingProposal, path: body.path ?? '', content: body.content ?? '', operation: body.operation ?? '' } } as Response
     }
     if (options.getWrites && method === 'GET' && /^\/api\/v1\/writes$/.test(url)) return fail(options.getWrites)
-    if (url.startsWith('/api/v1/activity')) return { ok: true, json: async () => ({ events: options.events ?? [] }) } as Response
+    if (url.startsWith('/api/v1/activity')) return options.getActivity ? fail(options.getActivity) : { ok: true, json: async () => ({ events: options.events ?? [] }) } as Response
     if (url.includes('/api/v1/settings')) return { ok: true, json: async () => SETTINGS_BODY } as Response
     if (method === 'GET' && /^\/api\/v1\/writes$/.test(url)) {
       const body = listCalls < lists.length ? lists[listCalls++] : lists[lists.length - 1]
@@ -429,7 +429,7 @@ describe('Settings · vault writes', () => {
     expect(workspace?.querySelector('.tokens-section')).toBeTruthy()
     expect(container.querySelector('.write-proposals-region')).toBeNull()
     expect(container.querySelector('.audit-region')).toBeTruthy()
-    expect(container.querySelectorAll('.audit-row')).toHaveLength(4)
+    expect(container.querySelectorAll('.audit-row')).toHaveLength(5)
     expect(screen.getByRole('button', { name: 'View all activity' })).toBeTruthy()
   })
 
@@ -460,7 +460,7 @@ describe('Settings · vault writes', () => {
     render(<Settings />)
     await screen.findByText('Tokens')
     expect(screen.getAllByRole('heading', { name: 'Tokens' })).toHaveLength(1)
-    expect(screen.getByText('Configure vault access, trusted tokens, and the read-only audit trail.')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Access & safety' })).toBeTruthy()
   })
 
   it('renders the shared page heading through the App shell', async () => {
@@ -502,7 +502,7 @@ describe('Settings · vault writes', () => {
     await user.click(await screen.findByRole('button', { name: /Settings/ }))
     await user.click(await screen.findByRole('button', { name: 'View all activity' }))
     expect(screen.getByRole('heading', { name: 'Activity history' })).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 2, name: 'The audit trail' })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2, name: 'Audit trail' })).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Tokens' })).toBeNull()
     expect(await screen.findByText(/AI\/rejected.md/)).toBeTruthy()
@@ -520,9 +520,51 @@ describe('Settings · vault writes', () => {
     expect(screen.getByRole('button', { name: /Memory Chart/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: /Approvals/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: /Settings/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Activity history/ })).toBeTruthy()
     expect(await screen.findByText('1')).toBeTruthy()
     await userEvent.setup().click(screen.getByRole('button', { name: /Approvals/ }))
     expect(await screen.findByRole('article', { name: 'write proposal for AI/new.md' })).toBeTruthy()
+  })
+
+  it('navigates directly between Activity and Settings', async () => {
+    mockWrites([{ proposals: [] }])
+    vi.stubGlobal('EventSource', class { close() {} addEventListener() {} removeEventListener() {} })
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: /Activity history/ }))
+    expect(screen.getByRole('heading', { name: 'Activity history', level: 1 })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Activity history/ }).getAttribute('aria-current')).toBe('page')
+    await user.click(screen.getByRole('button', { name: /Settings/ }))
+    expect(screen.getByRole('heading', { name: 'Settings', level: 1 })).toBeTruthy()
+  })
+
+  it('uses a compact collapsible activity list on Settings and Approvals', async () => {
+    mockWrites([{ proposals: [] }], { events: [
+      ...Array.from({ length: 7 }, (_, index) => ({ id: index + 1, event_type: 'vault.mutation.applied', created_at: `2026-11-${String(20 - index).padStart(2, '0')}T12:00:00Z`, payload: { path: `AI/${index}.md` } })),
+    ] })
+    const { container } = render(<Settings />)
+    const summary = await screen.findByText('5 of 7 events')
+    expect(summary.closest('details')).not.toHaveProperty('open', true)
+    expect(container.querySelectorAll('.settings-activity .audit-row')).toHaveLength(5)
+  })
+
+  it('keeps approvals activity loading visible while its five-item feed stays collapsed', async () => {
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => String(input).startsWith('/api/v1/activity')
+      ? new Promise<Response>(() => {})
+      : Promise.resolve({ ok: true, json: async () => ({ proposals: [] }) } as Response)))
+    const { container } = render(<Approvals />)
+    expect(await screen.findByText('Loading activity…')).toBeTruthy()
+    expect(container.querySelector('.approval-activity')).not.toHaveAttribute('open')
+    expect(container.querySelector('.approval-activity .audit-row')).toBeNull()
+  })
+
+  it('keeps approvals activity retry visible while its feed stays collapsed', async () => {
+    const { fetchMock } = mockWrites([{ proposals: [] }], { getActivity: { status: 503, text: 'offline' } })
+    render(<Approvals />)
+    expect(await screen.findByText(/Activity unavailable — offline/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    expect(document.querySelector('.approval-activity')).not.toHaveAttribute('open')
+    fetchMock.mockClear()
   })
 
   it('uses the approved empty approvals message', async () => {

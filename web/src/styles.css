@@ -150,6 +150,21 @@ textarea:focus-visible {
 .history-entry::before { content: ''; position: absolute; left: -24px; top: 8px; width: 7px; height: 7px; background: var(--accent); }
 .activity-history-list .audit-row, .activity-row { padding: 14px 0 !important; background: transparent !important; border-bottom: 1px solid var(--line); border-radius: 0 !important; }
 
+/* Utility pages use a quiet, editorial hierarchy: one queue, separated settings
+   groups, and an uncluttered dated audit feed. */
+.settings-lede { align-items: center; }
+.settings-lede h2, .approvals-intro h2 { margin: 0; font: 500 clamp(1.8rem, 3.5vw, 2.6rem)/1 "Newsreader", Georgia, serif; }
+.settings-workspace-layout { display: flex; flex-direction: column; gap: 22px; }
+.settings-workspace-layout > .tokens-section { display: grid; gap: 18px; }
+.settings-workspace-layout .token-zone { padding: 0 0 20px !important; }
+.settings-workspace-layout .memory-state-surface, .settings-workspace-layout .trust-summary { padding: 18px 0 !important; }
+.settings-activity, .approval-activity { padding: 12px 0; border-block: 1px solid var(--line); }
+.settings-activity > summary, .approval-activity > summary { width: fit-content; color: var(--muted); cursor: pointer; font: 11px "IBM Plex Mono", monospace; }
+.settings-activity[open] > summary, .approval-activity[open] > summary { margin-bottom: 10px; color: var(--accent); }
+.activity-history-heading { align-items: center; margin-bottom: 12px; padding-bottom: 12px; }
+.activity-history-heading h2 { margin: 0; }
+.activity-history-list { max-width: 880px; }
+
 /* Dark surfaces and interaction states across forms, queues, dialogs and feedback. */
 .graph-screen { display: grid; gap: 14px; }
 .graph-workspace-toolbar { border-radius: 2px !important; background: #1d2425 !important; }
@@ -195,12 +210,12 @@ button:disabled, .Mui-disabled { opacity: .62; }
   .app-connection { display: none; }
   .app-brand { padding: 0 2px; }
   .app-brand-mark { width: 32px; height: 32px; }
-  .app-primary-nav ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; }
+  .app-primary-nav ul { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; }
   .app-primary-nav li { min-width: 0; margin: 0; }
   .app-primary-nav .app-nav-link { min-height: 44px; justify-content: center; padding: 4px; box-shadow: none; }
   .app-primary-nav .app-nav-link.Mui-selected { box-shadow: inset 0 -3px var(--accent); }
   .app-primary-nav .MuiListItemText-root { min-width: 0; margin: 0; }
-  .app-primary-nav .MuiListItemText-primary { white-space: normal; text-align: center; line-height: 1.15; font-size: 11px; }
+  .app-primary-nav .MuiListItemText-primary { white-space: normal; text-align: center; line-height: 1.15; font-size: 10px; }
   .app-main { max-width: 100%; overflow-x: hidden; padding: 22px 14px; gap: 16px; }
   .app-main > header { padding-bottom: 16px; }
   .workspace-pagehead { align-items: start; flex-direction: column; gap: 6px; }

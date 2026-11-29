@@ -430,7 +430,7 @@ describe('App shell semantics', () => {
     expect(screen.queryByRole('navigation', { name: 'Primary navigation' })).toBeNull()
     expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual(['/api/v1/ui-mode'])
     await act(async () => resolveMode({ ok: true, status: 200, json: async () => ({ public_graph_only: false }) } as Response))
-    expect(screen.getByRole('navigation', { name: 'Primary navigation' }).querySelectorAll('li')).toHaveLength(3)
+    expect(screen.getByRole('navigation', { name: 'Primary navigation' }).querySelectorAll('li')).toHaveLength(4)
   })
 
   it('keeps protected controls hidden after ui-mode failure until retry confirms a mode', async () => {
@@ -452,7 +452,7 @@ describe('App shell semantics', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/loading/i)
     expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual(['/api/v1/ui-mode', '/api/v1/ui-mode'])
     await act(async () => retryMode({ ok: true, status: 200, json: async () => ({ public_graph_only: false }) } as Response))
-    expect(screen.getByRole('navigation', { name: 'Primary navigation' }).querySelectorAll('li')).toHaveLength(3)
+    expect(screen.getByRole('navigation', { name: 'Primary navigation' }).querySelectorAll('li')).toHaveLength(4)
   })
 
   it('limits a public graph shell to the anonymous graph view', async () => {
@@ -475,7 +475,7 @@ describe('App shell semantics', () => {
     render(<App />)
     expect(await screen.findByRole('heading', { level: 1, name: 'Memory Chart' })).toBeInTheDocument()
     const navigation = screen.getByRole('navigation', { name: 'Primary navigation' })
-    expect(navigation.querySelectorAll('li')).toHaveLength(3)
+    expect(navigation.querySelectorAll('li')).toHaveLength(4)
     const levels = [...document.querySelectorAll('h1, h2, h3, h4, h5, h6')].map(node => Number(node.tagName.slice(1)))
     expect(levels.every((level, index) => index === 0 || level <= levels[index - 1] + 1)).toBe(true)
     await user.click(screen.getByRole('button', { name: /settings/i }))

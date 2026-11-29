@@ -247,7 +247,7 @@ export function App() {
   const [screen, setScreen] = useState<Screen>(() => {
     const saved = sessionStorage.getItem(RETURN_SCREEN_KEY)
     sessionStorage.removeItem(RETURN_SCREEN_KEY)
-    return saved === 'approvals' || saved === 'settings' ? saved : 'graph'
+    return saved === 'approvals' || saved === 'settings' || saved === 'activity-history' ? saved : 'graph'
   })
   const [events, setEvents] = useState<Activity[]>([])
   const [connected, setConnected] = useState(false)
@@ -348,13 +348,13 @@ export function App() {
           </Box>
           <nav className="app-primary-nav" aria-label="Primary navigation">
             <List disablePadding>
-              {(publicGraphOnly ? ['graph'] as Screen[] : ['graph', 'approvals', 'settings'] as Screen[]).map((item, index) => (
+              {(publicGraphOnly ? ['graph'] as Screen[] : ['graph', 'approvals', 'activity-history', 'settings'] as Screen[]).map(item => (
                 <ListItem key={item} disablePadding className="app-nav-item">
                   <ListItemButton
-                    selected={screen === item || (item === 'settings' && screen === 'activity-history')}
+                    selected={screen === item}
                     onClick={() => setScreen(item)}
                     aria-label={`${SCREEN_META[item].label} — ${SCREEN_META[item].description}`}
-                    aria-current={screen === item || (item === 'settings' && screen === 'activity-history') ? 'page' : undefined}
+                    aria-current={screen === item ? 'page' : undefined}
                     title={SCREEN_META[item].label}
                     className="app-nav-link"
                   >
@@ -364,16 +364,13 @@ export function App() {
               ))}
             </List>
           </nav>
-          {!publicGraphOnly && <Box className="app-connection">
+          {!publicGraphOnly && <Box className="app-connection" role="status" aria-label={connected ? 'Activity stream connected' : 'Reconnecting to activity stream'}>
             <Box component="span" aria-hidden sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: connected ? 'success.main' : 'error.main', display: 'inline-block', flexShrink: 0 }} />
             <span>{connected ? 'activity connected' : 'reconnecting'}</span>
           </Box>}
         </Box>
         <Box component="main" className="app-main">
-          <Box component="header" className="workspace-pagehead">
-            <Box><Typography variant="overline" color="text.secondary">LOCAL · PRIVATE · AUDITABLE</Typography><Typography variant="h1">{screen === 'activity-history' ? 'Activity history' : SCREEN_META[screen].label}</Typography></Box>
-            <Box className="workspace-page-meta"><span className={connected ? 'status-mark is-live' : 'status-mark'} aria-hidden="true" />{publicGraphOnly ? 'Public chart' : connected ? 'Activity stream connected' : 'Reconnecting to activity'}</Box>
-          </Box>
+          <Box component="header" className="workspace-pagehead"><Typography variant="h1">{SCREEN_META[screen].label}</Typography></Box>
           {error && <Alert severity="error">{error}</Alert>}
           {screen === 'graph' && uiModeLoaded && <TideAtlas events={events} onRefresh={refresh} publicGraphOnly={publicGraphOnly} />}
           {screen === 'approvals' && <Approvals onPendingCountChange={setPendingApprovals} />}
@@ -1435,7 +1432,7 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
     setActivity(null); setActivityError('')
     return api<{ events?: Activity[] }>('/api/v1/activity?limit=500').then(r => setActivity(r.events ?? [])).catch(e => setActivityError(e instanceof Error ? e.message : 'failed to load activity'))
   }, [])
-  useEffect(() => { if (!approvals) void loadActivity() }, [approvals, loadActivity])
+  useEffect(() => { void loadActivity() }, [loadActivity])
   const [tokenAdmin, setTokenAdmin] = useState(false)
   const [approveOwnProposals, setApproveOwnProposals] = useState(false)
   const [generating, setGenerating] = useState(false)
@@ -1729,7 +1726,7 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
   const audit = (activity ?? []).filter(e => Object.prototype.hasOwnProperty.call(auditLabels, e.event_type)).sort ( (a, b) => b.created_at.localeCompare(a.created_at))
 
   if (history && !approvals) return <section className="activity-history-screen" aria-label="Activity history">
-    <Box className="activity-history-heading"><Box><Typography variant="overline" color="primary">ACCOUNTABILITY · READ ONLY</Typography><Typography component="h2" variant="h2" color="text.primary">The audit trail</Typography><Typography variant="body2" color="text.secondary">A dated record of token and vault changes.</Typography></Box><Button className="history-back" onClick={onBackToSettings}>← Back to settings</Button></Box>
+    <Box className="activity-history-heading"><Typography component="h2" variant="h2" color="text.primary">Audit trail</Typography><Button className="history-back" onClick={onBackToSettings}>← Back to settings</Button></Box>
     {activityError && <Alert severity="error" action={<Button onClick={() => void loadActivity()}>Retry</Button>}>Activity unavailable — {activityError}</Alert>}
     {!activityError && activity === null && <Typography role="status">Loading activity…</Typography>}
     {activity !== null && audit.length === 0 && <Typography>No activity yet.</Typography>}
@@ -1741,8 +1738,8 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
 
   return (
     <Box component="section" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-      {!approvals && <Box className="settings-lede"><Typography variant="body1" color="text.secondary">Configure vault access, trusted tokens, and the read-only audit trail.</Typography><Button className="settings-history-link" onClick={onViewHistory}>Open activity history →</Button></Box>}
-      {approvals && <Box className="approvals-intro"><Typography variant="overline" color="primary">VAULT WRITE REVIEW</Typography><Typography variant="h2">Approval queue</Typography><Typography variant="body2" color="text.secondary">Review each proposed change against its server-provided diff before it reaches the vault.</Typography><span className="queue-total">{pending.length} pending</span></Box>}
+      {!approvals && <Box className="settings-lede"><Typography variant="h2" component="h2">Access &amp; safety</Typography><Button className="settings-history-link" onClick={onViewHistory}>Activity history →</Button></Box>}
+      {approvals && <Box className="approvals-intro"><Typography variant="h2">Approval queue</Typography><span className="queue-total">{pending.length} pending</span></Box>}
       {!approvals && settingsError && <Alert severity="error" role="alert" action={<Button color="inherit" size="small" aria-label="Retry settings" onClick={() => void loadSettings()} disabled={settingsLoading}>Retry</Button>}>{settingsError}</Alert>}
       {!approvals && settingsLoading && <Typography role="status" variant="body2">Loading settings…</Typography>}
        {!approvals && <Box component="form" className="folder-proposal-controls" aria-label="Propose a vault folder" onSubmit={event => { event.preventDefault(); proposeFolder() }} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, flexWrap: 'wrap', p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'background.default' }}>
@@ -1756,14 +1753,12 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
             <Paper elevation={0} className="token-zone token-existing" sx={{ p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider' }} aria-labelledby="tokens-heading">
              <Box className="tokens-intro" sx={{ mb: 3, display: 'flex', alignItems: 'flex-start', gap: 2 }}>
                <Box sx={{ minWidth: 0, flex: 1 }}>
-                 <Typography variant="overline" color="text.secondary">TRUSTED CONNECTIONS</Typography>
-                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                    <Typography variant="h2" id="tokens-heading">Tokens</Typography>
                    {!adminDenied && <IconButton size="small" color="primary" aria-label="Generate token" title="Generate token" onClick={openTokenCreator} sx={{ minWidth: 44, minHeight: 44 }}><span aria-hidden="true">＋</span></IconButton>}
                    {tokenRows !== null && <Chip size="small" label={tokenRows.length} />}
                   </Box>
-                  <Typography variant="body2" color="text.secondary">The Web UI uses its own authenticated session. Tokens for trusted REST and MCP clients carry their own folder permissions.</Typography>
-                  <Typography variant="body2" color="text.secondary">A principal identifies an agent; private-memory access also depends on server configuration and folder ACLs.</Typography>
+                   <Typography variant="body2" color="text.secondary">The Web UI uses its own authenticated session. REST and MCP tokens carry their own folder permissions. Private-memory access also depends on server configuration and folder ACLs.</Typography>
                   {adminDenied && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>This local session cannot manage external tokens — ask an admin to generate or revoke them.</Typography>}
                </Box>
              </Box>
@@ -1839,9 +1834,15 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
        </Dialog>
         <TokenEditor open={tokenEditor !== null} mode={tokenEditor ?? 'create'} tokenName={tokenEditor === 'edit' ? (editingToken ?? '') : tokenName} principal={principal} principalBound={principalBound} onPrincipalChange={setPrincipal} rules={editorRules} folders={discoveredFolders} admin={tokenEditor === 'edit' ? editAdmin : tokenAdmin} approveOwn={tokenEditor === 'edit' ? editApproveOwn : approveOwnProposals} busy={tokenEditor === 'edit' ? editing : generating} error={tokenEditor === 'edit' ? editError : tokenError} created={justCreated} revealed={revealed} copied={copied} onClose={closeTokenEditor} onNameChange={setTokenName} onRulesChange={setEditorRules} onAdminChange={value => tokenEditor === 'edit' ? setEditAdmin(value) : setTokenAdmin(value)} onApproveOwnChange={value => tokenEditor === 'edit' ? setEditApproveOwn(value) : setApproveOwnProposals(value)} onSubmit={tokenEditor === 'edit' ? saveTokenEdit : generateToken} onReveal={() => setRevealed(value => !value)} onCopy={copyToken} />
       </section>}
-       {approvals && <section className="writes-section" aria-label="Pending changes">
-        <div className="writes-layout">
-           <Box className="writes-panel write-proposals-region" component="div" sx={{ display: 'grid', gap: 2 }}>
+        {approvals && <section className="writes-section" aria-label="Pending changes">
+         <div className="writes-layout">
+            <Box className="writes-panel write-proposals-region" component="div" sx={{ display: 'grid', gap: 2 }}>
+              {activityError && <Alert severity="error" action={<Button onClick={() => void loadActivity()}>Retry</Button>}>Activity unavailable — {activityError}</Alert>}
+              {!activityError && activity === null && <Typography role="status">Loading activity…</Typography>}
+              <details className="approval-activity" aria-label="Recent activity">
+                <summary>Recent activity · {Math.min(audit.length, 5)} of {audit.length}</summary>
+                {audit.slice(0, 5).map(event => <AuditEventRow key={event.id} event={event} eventLabel={auditLabels[event.event_type]} />)}
+             </details>
             {writesStale && writes !== null && (
               <Box className="writes-stale" role="status" title={writesStale} sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', p: 1.5, border: 1, borderColor: 'warning.main', bgcolor: 'warning.light', borderRadius: 1.5 }}>
                 <Typography variant="body2">live update failed — the list may be out of date</Typography>
@@ -1918,17 +1919,15 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
         <span className="sr-only" role="status" aria-live="polite">{liveMessage}</span>
       </section>}
        {!approvals && <section className="audit-region" aria-labelledby="audit-heading">
-        <Box sx={{ mb: 2 }}>
-          <Typography variant="overline" color="text.secondary">AUDIT</Typography>
-           <Typography variant="h2" id="audit-heading">Recent activity</Typography>
-        </Box>
+         <Typography variant="h2" id="audit-heading">Recent activity</Typography>
         {activityError && <Alert severity="error" action={<Button onClick={() => void loadActivity()}>Retry</Button>}>Activity unavailable — {activityError}</Alert>}
         {!activityError && activity === null && <Typography role="status">Loading activity…</Typography>}
         {activity !== null && audit.length === 0 && <Typography variant="body2">No activity yet.</Typography>}
-        {audit.length > 0 && <>
-          <Button onClick={onViewHistory}>View all activity</Button>
-          <Box>{audit.slice(0, 4).map(event => <AuditEventRow key={event.id} event={event} eventLabel={auditLabels[event.event_type]} />)}</Box>
-        </>}
+         {audit.length > 0 && <details className="settings-activity">
+           <summary>{Math.min(audit.length, 5)} of {audit.length} events</summary>
+           <Box>{audit.slice(0, 5).map(event => <AuditEventRow key={event.id} event={event} eventLabel={auditLabels[event.event_type]} />)}</Box>
+           <Button onClick={onViewHistory}>View all activity</Button>
+         </details>}
        </section>}
        </div>
     </Box>

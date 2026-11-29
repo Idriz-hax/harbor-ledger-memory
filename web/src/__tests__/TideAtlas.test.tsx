@@ -10,11 +10,16 @@ const view = (level: number, scope: string | null, clusters = [cluster('harbor',
 
 function mockAtlas(responses: unknown[]) {
   let viewCall = 0
+  let statusCall = 0
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     if (url.includes('/api/v1/settings')) return { ok: true, json: async () => ({ theme: { preset: 'deepwater' } }) } as Response
     if (url.includes('/api/v1/graph/view')) return { ok: true, json: async () => responses[Math.min(viewCall++, responses.length - 1)] } as Response
     if (url.includes('/api/v1/scan')) return { ok: true, json: async () => ({ accepted: true }) } as Response
+    if (url.includes('/api/v1/status')) {
+      const completedAt = statusCall++ === 0 ? '2026-11-28T00:00:00Z' : '2026-11-29T00:00:01Z'
+      return { ok: true, json: async () => ({ last_scan_completed_at: completedAt, indexed_notes: 4, diagnostics: 0 }) } as Response
+    }
     return { ok: true, json: async () => ({}) } as Response
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -51,22 +56,20 @@ describe('TideAtlas controls and viewport', () => {
     expect(screen.queryByText(/^active$/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/^LIVE/)).not.toBeInTheDocument()
     act(() => MockTraversalEventSource.current?.onerror?.())
-    await waitFor(() => expect(screen.getByText('RECONNECTING')).toBeInTheDocument())
-    act(() => MockTraversalEventSource.current?.onopen?.())
     await waitFor(() => expect(screen.queryByText('RECONNECTING')).not.toBeInTheDocument())
+    act(() => MockTraversalEventSource.current?.onopen?.())
     expect(screen.queryByText(/^LIVE/)).not.toBeInTheDocument()
   })
 
   it('renders chart chrome and activity with distinct landmarks', () => {
     mockAtlas([view(2, null)])
     render(<TideAtlas events={[]} />)
-    expect(screen.getByText('MEMORY CHART · TIDE ATLAS').closest('.atlas-masthead')).toBeInTheDocument()
+    expect(screen.queryByText('MEMORY CHART · TIDE ATLAS')).not.toBeInTheDocument()
     expect(screen.getByRole('navigation', { name: 'Chart controls' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Memory chart workspace' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Zoom in' }).closest('.atlas-controls')).toBeInTheDocument()
     expect(document.querySelector('.atlas-legend')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Recent activity' })).toBeInTheDocument()
-    expect(screen.getByText('No recent activity')).toBeInTheDocument()
+    expect(screen.getByText('Recent activity · 0 shown of 0')).toBeInTheDocument()
   })
 
   it('shows live activity while a traversal trace is draining', async () => {
@@ -319,14 +322,22 @@ describe('TideAtlas controls and viewport', () => {
     expect(String(graphCalls[1][0])).toContain('cursor=cursor-1')
   })
 
-  it('rescans through the scan endpoint and reloads the bounded view', async () => {
+  it('waits for scan completion then refreshes the bounded view in place', async () => {
     const fetchMock = mockAtlas([view(1, null), view(1, null, [cluster('new-harbor', 'Projects')])])
     render(<TideAtlas events={[]} onRefresh={vi.fn()} />)
     await waitFor(() => expect(screen.getByRole('button', { name: /rescan/i })).toBeEnabled())
+    const core = cytoscapeMock.current as unknown as { panValue: { x: number; y: number }; zoomValue: number }
+    core.panValue = { x: 27, y: -11 }
+    core.zoomValue = 1.4
     fireEvent.click(screen.getByRole('button', { name: /rescan/i }))
     await waitFor(() => expect(fetchMock.mock.calls.some(call => String(call[0]).includes('/api/v1/scan') && call[1]?.method === 'POST')).toBe(true))
-    await waitFor(() => expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/api/v1/graph/view')).length).toBe(2))
-    expect(await screen.findByRole('status')).toHaveTextContent('Catalog rebuilt from Markdown')
+    expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/api/v1/graph/view'))).toHaveLength(1)
+    await waitFor(() => expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/api/v1/graph/view')).length).toBe(2), { timeout: 2500 })
+    expect(cytoscapeMock.createCalls).toBe(1)
+    expect(cytoscapeMock.destroyCalls).toBe(0)
+    expect(core.panValue).toEqual({ x: 27, y: -11 })
+    expect(core.zoomValue).toBe(1.4)
+    expect(screen.queryByText(/Catalog rebuilt from Markdown/)).not.toBeInTheDocument()
   })
 
   it('shows rescan progress and errors without a separate scanning chip', async () => {
@@ -337,8 +348,10 @@ describe('TideAtlas controls and viewport', () => {
     }))
     render(<TideAtlas events={[]} />)
     fireEvent.click(screen.getByRole('button', { name: 'Rescan' }))
-    expect(screen.getByRole('button', { name: 'Scanning…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Rescan' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Rescan' })).toHaveAttribute('aria-busy', 'true')
     expect(screen.queryByText(/^scanning$/i)).not.toBeInTheDocument()
+    await waitFor(() => expect(rejectScan).toBeTypeOf('function'))
     await act(async () => rejectScan(new Error('Scan unavailable')))
     expect(await screen.findByText('Scan unavailable')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Rescan' })).toBeEnabled()
@@ -364,6 +377,40 @@ describe('TideAtlas controls and viewport', () => {
     await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('coast'))
     expect(cytoscapeMock.createCalls).toBe(1)
     expect((cytoscapeMock.current as unknown as { zoom?: () => number })?.zoom?.()).toBeCloseTo(.1)
+  })
+
+  it('preserves existing node positions and viewport when the graph view updates', async () => {
+    mockAtlas([view(2, null, [cluster('harbor', 'AI'), cluster('second', 'Projects')]), view(1, null, [cluster('harbor', 'AI'), cluster('third', 'Work')])])
+    render(<TideAtlas events={[]} />)
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('second'))
+    const original = { x: 48, y: -24 }
+    cytoscapeMock.node('harbor').position(original)
+    const core = cytoscapeMock.current as unknown as { pan: (point?: { x: number; y: number }) => { x: number; y: number } | void; panValue: { x: number; y: number }; zoomValue: number }
+    core.panValue = { x: 31, y: -12 }
+    core.zoomValue = 1.4
+
+    setMockZoom(.1)
+    emitMockEvent('zoom')
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('third'))
+
+    expect(cytoscapeMock.positionFor('harbor')).toEqual(original)
+    expect(core.panValue).toEqual({ x: 31, y: -12 })
+    expect(core.zoomValue).toBeCloseTo(.1)
+  })
+
+  it('refreshes metadata for retained nodes without moving them', async () => {
+    mockAtlas([
+      view(1, null, [cluster('harbor', 'AI/Old.md', 'Old label')]),
+      view(0, null, [{ ...cluster('harbor', 'AI/New.md', 'New label'), member_count: 3 }]),
+    ])
+    render(<TideAtlas events={[]} />)
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('harbor'))
+    const original = { x: 18, y: -42 }
+    cytoscapeMock.node('harbor').position(original)
+    setMockZoom(.1)
+    emitMockEvent('zoom')
+    await waitFor(() => expect(screen.getByText(/New label/)).toBeInTheDocument())
+    expect(cytoscapeMock.positionFor('harbor')).toEqual(original)
   })
 
   it('does not let scoped file views trigger automatic LOD swaps', async () => {
@@ -411,7 +458,7 @@ describe('TideAtlas controls and viewport', () => {
     expect(cytoscapeMock.nodeIds()).not.toContain('older')
   })
 
-  it('enters an archive at level 2 and keeps the selected bearing', async () => {
+  it('enters an archive at level 2 and clears selection when that bearing leaves the view', async () => {
     const fetchMock =     mockAtlas([view(1, null, [cluster('archive', 'AI/Knowledge', 'Knowledge')]), view(2, 'AI/Knowledge', [cluster('note', 'AI/Knowledge/Note.md', 'Note')])])
     render(<TideAtlas events={[]} />)
     await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('archive'))
@@ -422,7 +469,7 @@ describe('TideAtlas controls and viewport', () => {
     const graphCalls = fetchMock.mock.calls.filter(call => String(call[0]).includes('/api/v1/graph/view'))
     expect(graphCalls[1][0]).toContain('level=2')
     expect(graphCalls[1][0]).toContain('scope=AI%2FKnowledge')
-    expect(screen.getByText('AI/Knowledge')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Selected chart feature' })).not.toBeInTheDocument()
   })
 
   it('offers a collapsed keyboard browse route into level 1 archives', async () => {
@@ -535,7 +582,7 @@ describe('TideAtlas controls and viewport', () => {
     expect(queue.firstElementChild).toHaveTextContent('Explicit read')
     expect(screen.getByText('Query result')).toBeInTheDocument()
     expect(screen.getByText('AI/Notes/Harbor.md')).toBeInTheDocument()
-    expect(screen.getByText('1m ago')).toBeInTheDocument()
+    expect(screen.getByText('Recent activity · 2 shown of 2')).toBeInTheDocument()
     expect(screen.queryByText('private query')).not.toBeInTheDocument()
     expect(screen.queryByText('private content')).not.toBeInTheDocument()
     expect(screen.getByText('Agent')).toBeInTheDocument()
@@ -544,11 +591,12 @@ describe('TideAtlas controls and viewport', () => {
     expect(queue).not.toHaveTextContent('private-agent-principal')
 
     const empty = render(<TideAtlas events={[]} />)
-    expect(screen.getByText('No recent activity')).toBeInTheDocument()
+    expect(screen.getByText('Recent activity · 0 shown of 0')).toBeInTheDocument()
+    expect(empty.container.querySelector('.activity-queue-empty')).toHaveTextContent('No activity yet.')
     empty.unmount()
   })
 
-  it('shows all 20 retained memory accesses newest first', () => {
+  it('shows at most five retained memory accesses newest first and counts only those shown', () => {
     mockAtlas([view(2, null)])
     const events = Array.from({ length: 20 }, (_, index) => ({
       id: index + 1,
@@ -559,9 +607,11 @@ describe('TideAtlas controls and viewport', () => {
 
     render(<TideAtlas events={events} />)
 
+    const disclosure = screen.getByText('Recent activity · 5 shown of 20').closest('details')!
+    expect(disclosure).not.toHaveAttribute('open')
+    fireEvent.click(screen.getByText('Recent activity · 5 shown of 20'))
     const rows = screen.getByRole('list', { name: 'Recent activity' }).children
-    expect(rows).toHaveLength(20)
-    expect(screen.getByText('20 events')).toBeInTheDocument()
+    expect(rows).toHaveLength(5)
     Array.from(rows).forEach((row, index) => expect(row).toHaveTextContent(`note-${20 - index}.md`))
   })
 
@@ -572,7 +622,7 @@ describe('TideAtlas controls and viewport', () => {
       { id: 2, event_type: 'vault.create', created_at: new Date().toISOString(), payload: { path: 'AI/Two.md' } },
     ]} />)
     expect(screen.getByRole('list', { name: 'Recent activity' }).children).toHaveLength(1)
-    expect(screen.getByText('1 event')).toBeInTheDocument()
+    expect(screen.getByText('Recent activity · 1 shown of 1')).toBeInTheDocument()
     expect(screen.queryByText('Vault Create')).not.toBeInTheDocument()
     await waitFor(() => expect(cytoscapeMock.classesFor('one')).toContain('activity-glow'))
     expect(cytoscapeMock.classesFor('two')).not.toContain('activity-glow')
@@ -638,9 +688,8 @@ describe('TideAtlas controls and viewport', () => {
     await waitFor(() => expect(cytoscapeMock.classesFor('one')).toContain('activity-read'))
 
     fireEvent.click(screen.getByRole('button', { name: 'Rescan' }))
-    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('two'))
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('two'), { timeout: 2500 })
     expect(cytoscapeMock.classesFor('one')).not.toContain('activity-read')
-    expect(cytoscapeMock.stopCalls).toContainEqual(expect.arrayContaining(['one']))
   })
 
   it('uses stable scope labels without displaying unknown principals', () => {
