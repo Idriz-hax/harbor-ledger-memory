@@ -491,7 +491,7 @@ describe('Settings · vault writes', () => {
     expect(screen.queryByText(/Actor unavailable/)).toBeNull()
   })
 
-  it('opens grouped activity as a page and returns to Settings', async () => {
+  it('opens grouped activity as a directly navigable page', async () => {
     mockWrites([{ proposals: [] }], { events: [
       { id: 1, event_type: 'token_created', created_at: '2026-11-18T12:00:00Z', payload: { actor: { source: 'Web UI' }, target: { name: 'agent' } } },
       { id: 2, event_type: 'vault.mutation.rejected', created_at: '2026-11-17T12:00:00Z', payload: { path: 'AI/rejected.md' } },
@@ -502,13 +502,13 @@ describe('Settings · vault writes', () => {
     await user.click(await screen.findByRole('button', { name: /Settings/ }))
     await user.click(await screen.findByRole('button', { name: 'View all activity' }))
     expect(screen.getByRole('heading', { name: 'Activity history' })).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 2, name: 'Audit trail' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { level: 2 })).toBeNull()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Tokens' })).toBeNull()
     expect(await screen.findByText(/AI\/rejected.md/)).toBeTruthy()
-    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1)
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
     expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(2)
-    await user.click(screen.getByRole('button', { name: /Back to settings/ }))
+    await user.click(screen.getByRole('button', { name: /Settings/ }))
     expect(await screen.findByRole('heading', { name: 'Tokens' })).toBeTruthy()
   })
 

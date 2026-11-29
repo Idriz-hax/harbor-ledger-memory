@@ -296,6 +296,14 @@ body { background: #151a18; }
 .activity-history-list h3 { color: #e0b35f; }
 .history-entry::before { background: #d6a34d; }
 .activity-history-list .audit-row, .activity-row { border-color: #39443c; }
+/* Keep the page title in charge; utility-screen headings are supporting labels. */
+.settings-lede h2, .approvals-intro h2, .tokens-intro h2 { font: 500 clamp(1.35rem, 2.2vw, 1.75rem)/1.12 "Newsreader", Georgia, serif; letter-spacing: -.02em; }
+.memory-state-surface h3, .trust-summary h3, #audit-heading { margin: 0 0 8px; font: 500 1.12rem/1.25 "Newsreader", Georgia, serif; letter-spacing: -.01em; }
+.approvals-intro { padding-block: 12px; }
+.write-proposals-region { gap: 10px !important; }
+.queue-empty { margin: 0 22px 14px !important; padding: 14px 16px; color: #b4beb6; background: #202724; border-left: 2px solid var(--accent); }
+.activity-history-screen { padding-top: 10px; }
+.activity-history-list h3 { margin-top: 14px !important; }
 @media (max-width: 700px) {
   .app-main:has(.atlas-workspace) > header { position: static; margin-bottom: -12px; }
   .atlas-workspace { margin-top: 0; }
@@ -304,4 +312,5 @@ body { background: #151a18; }
   .write-card { margin-inline: 12px; padding: 16px !important; }
   .activity-history-screen { padding-inline: 14px; }
   .activity-history-heading { margin-inline: -14px; }
+  .queue-empty { margin-inline: 12px !important; }
 }

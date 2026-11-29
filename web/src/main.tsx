@@ -374,7 +374,7 @@ export function App() {
           {error && <Alert severity="error">{error}</Alert>}
           {screen === 'graph' && uiModeLoaded && <TideAtlas events={events} onRefresh={refresh} publicGraphOnly={publicGraphOnly} />}
           {screen === 'approvals' && <Approvals onPendingCountChange={setPendingApprovals} />}
-          {(screen === 'settings' || screen === 'activity-history') && <Settings history={screen === 'activity-history'} onViewHistory={() => setScreen('activity-history')} onBackToSettings={() => setScreen('settings')} />}
+          {(screen === 'settings' || screen === 'activity-history') && <Settings history={screen === 'activity-history'} onViewHistory={() => setScreen('activity-history')} />}
         </Box>
       </Box>
       }
@@ -1407,7 +1407,7 @@ function AuditEventRow({ event, eventLabel }: { event: Activity; eventLabel: str
   </Box>
 }
 
-export function Settings({ approvals = false, history = false, onViewHistory, onBackToSettings, onPendingCountChange }: { approvals?: boolean; history?: boolean; onViewHistory?: () => void; onBackToSettings?: () => void; onPendingCountChange?: (count: number) => void } = {}) {
+export function Settings({ approvals = false, history = false, onViewHistory, onPendingCountChange }: { approvals?: boolean; history?: boolean; onViewHistory?: () => void; onPendingCountChange?: (count: number) => void } = {}) {
   const { notify } = useToast()
   const [settings, setSettings] = useState<any>(null)
   const [settingsError, setSettingsError] = useState('')
@@ -1726,7 +1726,6 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
   const audit = (activity ?? []).filter(e => Object.prototype.hasOwnProperty.call(auditLabels, e.event_type)).sort ( (a, b) => b.created_at.localeCompare(a.created_at))
 
   if (history && !approvals) return <section className="activity-history-screen" aria-label="Activity history">
-    <Box className="activity-history-heading"><Typography component="h2" variant="h2" color="text.primary">Audit trail</Typography><Button className="history-back" onClick={onBackToSettings}>← Back to settings</Button></Box>
     {activityError && <Alert severity="error" action={<Button onClick={() => void loadActivity()}>Retry</Button>}>Activity unavailable — {activityError}</Alert>}
     {!activityError && activity === null && <Typography role="status">Loading activity…</Typography>}
     {activity !== null && audit.length === 0 && <Typography>No activity yet.</Typography>}
@@ -1739,7 +1738,7 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
   return (
     <Box component="section" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
       {!approvals && <Box className="settings-lede"><Typography variant="h2" component="h2">Access &amp; safety</Typography><Button className="settings-history-link" onClick={onViewHistory}>Activity history →</Button></Box>}
-      {approvals && <Box className="approvals-intro"><Typography variant="h2">Approval queue</Typography><span className="queue-total">{pending.length} pending</span></Box>}
+      {approvals && <Box className="approvals-intro"><Typography variant="h2">Pending changes</Typography><span className="queue-total">{pending.length} pending</span></Box>}
       {!approvals && settingsError && <Alert severity="error" role="alert" action={<Button color="inherit" size="small" aria-label="Retry settings" onClick={() => void loadSettings()} disabled={settingsLoading}>Retry</Button>}>{settingsError}</Alert>}
       {!approvals && settingsLoading && <Typography role="status" variant="body2">Loading settings…</Typography>}
        {!approvals && <Box component="form" className="folder-proposal-controls" aria-label="Propose a vault folder" onSubmit={event => { event.preventDefault(); proposeFolder() }} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, flexWrap: 'wrap', p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'background.default' }}>
@@ -1878,7 +1877,7 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
               </Box>
             )}
             {!writesError && writes !== null && pending.length === 0 && (
-              <Typography variant="body2" color="text.secondary">All caught up. Nothing needs review.</Typography>
+              <Typography className="queue-empty" variant="body2" color="text.secondary">All caught up. Nothing needs review.</Typography>
             )}
             {pending.map(w => {
               return (
