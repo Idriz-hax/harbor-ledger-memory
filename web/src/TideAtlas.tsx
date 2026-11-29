@@ -69,7 +69,7 @@ const computeStyles = (): StylesheetJson => [
     'background-color': 'data(color)',
     'border-color': 'data(color)',
     'border-width': '1.5',
-    color: '#34413d',
+    color: '#d9e0da',
     'font-family': '"IBM Plex Sans", sans-serif',
     'font-size': '9',
     width: '14',
@@ -77,7 +77,7 @@ const computeStyles = (): StylesheetJson => [
     shape: 'ellipse',
     'text-valign': 'bottom',
     'text-margin-y': 5,
-    'text-opacity': 0.72,
+    'text-opacity': 0.9,
     'min-zoomed-font-size': 8,
     'text-wrap': 'ellipsis',
     'text-max-width': '100',
@@ -109,7 +109,7 @@ const computeStyles = (): StylesheetJson => [
     'border-width': '2.5',
   }},
   { selector: 'edge', style: {
-    'line-color': 'rgba(100, 140, 160, 0.2)',
+    'line-color': 'rgba(154, 179, 174, 0.28)',
     width: '1',
     opacity: 0.4,
     'curve-style': 'straight',
@@ -824,7 +824,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     </Box>}
 
     {/* Node detail drawer */}
-    <Drawer anchor={small ? 'bottom' : 'right'} open={Boolean(selected)} onClose={() => setSelected(null)} PaperProps={{ sx: { p: 3, width: small ? '100%' : 360, maxHeight: small ? '70vh' : '100%', background: '#fffefa', borderLeft: small ? 0 : '1px solid #d9d3c7', borderTop: small ? '1px solid #d9d3c7' : 0 } }}>
+    <Drawer anchor={small ? 'bottom' : 'right'} open={Boolean(selected)} onClose={() => setSelected(null)} PaperProps={{ sx: { p: 3, width: small ? '100%' : 360, maxHeight: small ? '70vh' : '100%', background: '#202829', borderLeft: small ? 0 : '1px solid #35403f', borderTop: small ? '1px solid #35403f' : 0 } }}>
       {selected && <Box component="section" aria-label="Selected chart feature">
         <Stack direction="row" justifyContent="space-between" alignItems="start">
           <Box>
@@ -835,7 +835,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
         </Stack>
         <Typography sx={{ mt: 2 }} color="text.secondary">{selected.member_count} {selected.member_count === 1 ? 'note' : 'notes'} in this bearing.</Typography>
         <Typography variant="body2" sx={{ mt: 1, fontFamily: '"IBM Plex Mono", monospace', overflowWrap: 'anywhere', color: 'text.secondary' }}>{selected.scope}</Typography>
-        {view?.level !== 2 && <Button fullWidth sx={{ mt: 3, color: '#fffefa', background: '#167b6d', fontWeight: 600, '&:hover': { background: '#11685c' } }} variant="contained" onClick={() => selectCluster(selected)}>Enter archive</Button>}
+        {view?.level !== 2 && <Button fullWidth sx={{ mt: 3, color: '#101817', background: '#55b9a7', fontWeight: 600, '&:hover': { background: '#72cbbb' } }} variant="contained" onClick={() => selectCluster(selected)}>Enter archive</Button>}
       </Box>}
     </Drawer>
   </Box>

@@ -444,8 +444,8 @@ describe('Settings · vault writes', () => {
 
   it('keeps the shell full-width and keyboard-visible on compact screens', () => {
     const compact = css.slice(css.indexOf('@media (max-width: 700px)'))
-    expect(compact).toContain('.workspace-frame { overflow-x: hidden')
-    expect(compact).toContain('.app-sidebar { display: flex')
+    expect(compact).toContain('.workspace-frame { display: flex; flex-direction: column; overflow-x: hidden; }')
+    expect(compact).toContain('.app-sidebar { position: static; display: flex')
     expect(compact).toContain('.app-primary-nav ul { display: grid')
     expect(css).toContain('.MuiButtonBase-root:focus-visible')
     expect(css).toContain('outline: 3px solid')

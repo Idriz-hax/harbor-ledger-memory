@@ -936,8 +936,8 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
         { selector: 'node.focused', style: { 'text-opacity': 1, 'font-size': 10, 'font-weight': 600, 'text-outline-width': 3, 'text-outline-color': '#0b1117', 'text-margin-y': -18, 'z-index': 9999 } as any },
         { selector: 'node.query-active', style: { 'background-color': '#59d9b1', 'border-width': 3, 'border-color': '#c9fff0', 'border-opacity': 1, 'opacity': 1 } as any },
         { selector: 'node.scan-active', style: { 'background-color': '#75cfc1', 'border-width': 3, 'border-color': '#d8fff7', 'border-opacity': 1, 'opacity': 1 } as any },
-        { selector: 'node.proposal-active', style: { 'background-color': '#f2b84b', 'border-width': 3, 'border-color': '#fff0c7', 'border-opacity': 1, 'opacity': 1 } as any },
-        { selector: 'node.write-active', style: { 'background-color': '#d99a36', 'border-width': 3, 'border-color': '#fff0c7', 'border-opacity': 1, 'opacity': 1 } as any },
+        { selector: 'node.proposal-active', style: { 'background-color': '#e0b35f', 'border-width': 3, 'border-color': '#f7dfaa', 'border-opacity': 1, 'opacity': 1 } as any },
+        { selector: 'node.write-active', style: { 'background-color': '#d99a36', 'border-width': 3, 'border-color': '#f7dfaa', 'border-opacity': 1, 'opacity': 1 } as any },
         {
           selector: 'edge',
           style: {
