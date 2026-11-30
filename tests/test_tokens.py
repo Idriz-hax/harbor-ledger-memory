@@ -241,7 +241,8 @@ def test_plaintext_never_stored_but_hash_is(tmp_path: Path) -> None:
     service = TokenService(f"sqlite:///{db}")
     try:
         _, plaintext = service.create("raw")
-        raw = db.read_bytes()
+        wal = db.with_name(f"{db.name}-wal")
+        raw = db.read_bytes() + (wal.read_bytes() if wal.exists() else b"")
         assert plaintext.encode("utf-8") not in raw
         assert hash_token(plaintext).encode("ascii") in raw
     finally:

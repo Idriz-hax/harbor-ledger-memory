@@ -4,10 +4,11 @@ from pathlib import Path, PurePosixPath
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy import create_engine, event, inspect, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from harbor_ledger_memory.catalog import database as database_module
 from harbor_ledger_memory.catalog.database import (
     CatalogSession,
     create_database,
@@ -45,6 +46,50 @@ def test_sqlite_busy_timeout_is_30_seconds(tmp_path: Path) -> None:
     try:
         with engine.connect() as connection:
             assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar() == 30000
+    finally:
+        engine.dispose()
+
+
+def test_file_catalog_uses_wal(tmp_path: Path) -> None:
+    database_path = tmp_path / "wal.db"
+    engine = create_database(f"sqlite:///{database_path}")
+    try:
+        with engine.connect() as connection:
+            mode = connection.exec_driver_sql("PRAGMA journal_mode").scalar_one()
+            assert mode == "wal"
+    finally:
+        engine.dispose()
+
+
+def test_file_catalog_does_not_reapply_wal_mode(tmp_path: Path, monkeypatch) -> None:
+    url = f"sqlite:///{tmp_path / 'wal-reuse.db'}"
+    wal_set_statements = []
+    original_create_engine = database_module.create_engine
+
+    def create_engine_with_trace(*args, **kwargs):
+        engine = original_create_engine(*args, **kwargs)
+
+        def record_wal_set(_, __, statement, ___, ____, _____):
+            if statement.strip().lower() == "pragma journal_mode=wal":
+                wal_set_statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", record_wal_set)
+        return engine
+
+    monkeypatch.setattr(database_module, "create_engine", create_engine_with_trace)
+    for _ in range(2):
+        engine = create_database(url)
+        engine.dispose()
+
+    assert len(wal_set_statements) == 1
+
+
+def test_memory_catalog_does_not_force_wal() -> None:
+    engine = create_database("sqlite:///:memory:")
+    try:
+        with engine.connect() as connection:
+            mode = connection.exec_driver_sql("PRAGMA journal_mode").scalar_one()
+            assert mode == "memory"
     finally:
         engine.dispose()
 

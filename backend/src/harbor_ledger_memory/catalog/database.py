@@ -79,6 +79,15 @@ def create_database(url: str) -> Engine:
         Path(parsed_url.database).expanduser().parent.mkdir(parents=True, exist_ok=True)
     engine = create_engine(url, future=True, **engine_kwargs)
     event.listen(engine, "connect", enable_sqlite_foreign_keys)
+    if parsed_url.database not in (None, ":memory:"):
+        with engine.connect() as connection:
+            mode = connection.exec_driver_sql("PRAGMA journal_mode").scalar_one()
+            if mode.lower() != "wal":
+                mode = connection.exec_driver_sql(
+                    "PRAGMA journal_mode=WAL"
+                ).scalar_one()
+                if mode.lower() != "wal":
+                    raise RuntimeError("file-backed SQLite catalogs require WAL mode")
     Base.metadata.create_all(engine)
     _ensure_fts(engine)
     return engine

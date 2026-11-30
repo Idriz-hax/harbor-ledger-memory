@@ -240,7 +240,10 @@ measurements, and limitations.
   and build a disposable index in a local SQLite database (default
   `~/.config/harbor-ledger-memory/data/memory.db`, overridable with
   `DATABASE_URL`; relative SQLite URLs resolve from that stable application
-  directory, while absolute URLs are unchanged). Vault writes are exposed
+  directory, while absolute URLs are unchanged). File-backed catalogs use
+  SQLite WAL mode for reader/writer concurrency; while the service is running,
+  database changes may also be in `memory.db-wal`, so use SQLite's backup API
+  or stop the service for a file-level backup. Vault writes are exposed
   only through the API and MCP lifecycle tools. `propose-write` requires
   approval; `auto-write` applies conflict-free updates and creates immediately
   within the configured folder rules. Version conflicts remain pending for
