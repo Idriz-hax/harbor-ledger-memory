@@ -11,6 +11,8 @@ export type MockAnimation = {
   ids: string[]
   style: Record<string, unknown>
   duration?: number
+  complete?: () => void
+  cancelled?: boolean
 }
 
 type MockEl = {
@@ -31,6 +33,8 @@ type MockElement = {
   addClass: (...classes: string[]) => void
   removeClass: (...classes: string[]) => void
   animate: (options: { style?: Record<string, unknown>; duration?: number; complete?: () => void }) => void
+  removeStyle: (properties: string) => void
+  stop: () => void
 }
 
 const splitClasses = (value: string) => value.split(/\s+/).filter(Boolean)
@@ -88,17 +92,32 @@ export class MockCollection {
      and returns the collection like the real API. */
   animate(options: { style?: Record<string, unknown>; duration?: number; complete?: () => void }) {
     if (this.els.length > 0) {
-      cytoscapeMock.animations.push({
+      const animation: MockAnimation = {
         ids: this.els.map((el) => String(el.data.id)),
         style: { ...(options.style ?? {}) },
         duration: options.duration,
-      })
+        complete: options.complete,
+      }
+      cytoscapeMock.animations.push(animation)
+      if (cytoscapeMock.asyncAnimations) cytoscapeMock.pendingAnimations.push(animation)
+      else options.complete?.()
     }
-    options.complete?.()
     return this
   }
 
   stop() {
+    const ids = this.els.map(el => String(el.data.id))
+    cytoscapeMock.stopCalls.push(ids)
+    const stopped = new Set(ids)
+    for (const animation of cytoscapeMock.pendingAnimations) {
+      if (animation.ids.some(id => stopped.has(id))) animation.cancelled = true
+    }
+    cytoscapeMock.pendingAnimations = cytoscapeMock.pendingAnimations.filter(animation => !animation.cancelled)
+    return this
+  }
+
+  removeStyle(properties: string) {
+    cytoscapeMock.styleRemovals.push({ ids: this.els.map(el => String(el.data.id)), properties })
     return this
   }
 
@@ -128,6 +147,8 @@ function wrapEl(el: MockEl): MockElement {
     addClass: (...classes: string[]) => new MockCollection([el]).addClass(...classes),
     removeClass: (...classes: string[]) => new MockCollection([el]).removeClass(...classes),
     animate: (options) => new MockCollection([el]).animate(options),
+    removeStyle: (properties) => new MockCollection([el]).removeStyle(properties),
+    stop: () => new MockCollection([el]).stop(),
   }
 }
 
@@ -138,6 +159,10 @@ export const cytoscapeMock = {
   destroyCalls: 0,
   zoomCalls: [] as number[],
   animations: [] as MockAnimation[],
+  asyncAnimations: false,
+  pendingAnimations: [] as MockAnimation[],
+  styleRemovals: [] as { ids: string[]; properties: string }[],
+  stopCalls: [] as string[][],
   layoutCalls: [] as Record<string, unknown>[],
   layoutStopCallbacks: [] as (() => void)[],
   fitCalls: 0,
@@ -170,6 +195,14 @@ export const cytoscapeMock = {
     this.layoutStopCallbacks[this.layoutStopCallbacks.length - 1]?.()
   },
 
+  completeNextAnimation() {
+    this.pendingAnimations.shift()?.complete?.()
+  },
+
+  completeAnimation(animation: MockAnimation) {
+    if (!animation.cancelled) animation.complete?.()
+  },
+
   edgeIds(): string[] {
     return (this.current?.els ?? []).filter(isEdge).map((el) => String(el.data.id))
   },
@@ -192,6 +225,10 @@ export const cytoscapeMock = {
     this.destroyCalls = 0
     this.zoomCalls = []
     this.animations = []
+    this.asyncAnimations = false
+    this.pendingAnimations = []
+    this.styleRemovals = []
+    this.stopCalls = []
     this.layoutCalls = []
     this.layoutStopCallbacks = []
     this.fitCalls = 0

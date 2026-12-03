@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, RenderResult } from '@testing-
 import userEvent from '@testing-library/user-event'
 import { Graph, PULSE_MS } from '../main'
 import { cytoscapeMock } from '../test/cytoscape-mock'
+import { ToastProvider } from '../ToastProvider'
 
 const STATUS_BODY = {
   indexed_notes: 2,
@@ -124,6 +125,67 @@ describe('Graph', () => {
       name: 'preset',
       padding: 92,
     })
+  })
+
+  it('announces chart layout save/reset and note pin/unpin outcomes', async () => {
+    mockGraph({ nodes: [{ path: 'A.md', title: 'Alpha', isolated: true }], edges: [], generation: 1 })
+    render(<ToastProvider><Graph events={[]} /></ToastProvider>)
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('A.md'))
+    const user = userEvent.setup()
+    const dismiss = async () => {
+      await user.click(screen.getByRole('button', { name: 'Close notification' }))
+    }
+
+    await user.click(screen.getByRole('button', { name: /save chart/i }))
+    expect(await screen.findByText('Chart layout saved')).toBeInTheDocument()
+    expect(screen.getByText('Map layout saved on this device.')).toBeInTheDocument()
+    await dismiss()
+
+    await user.click(screen.getByRole('button', { name: /reset chart/i }))
+    expect(await screen.findByText('Chart layout reset')).toBeInTheDocument()
+    expect(screen.getByText('Saved map layout cleared. Refresh to reflow the map.')).toBeInTheDocument()
+    await dismiss()
+
+    fireEvent.keyDown(screen.getByRole('application'), { key: 'ArrowRight' })
+    await user.click(screen.getByRole('button', { name: 'pin' }))
+    expect(await screen.findByText('Note pinned')).toBeInTheDocument()
+    await dismiss()
+    await user.click(screen.getByRole('button', { name: 'unpin' }))
+    expect(await screen.findByText('Note unpinned')).toBeInTheDocument()
+  })
+
+  it('reports storage failures for chart save, reset, and pin without losing inline chart status', async () => {
+    mockGraph({ nodes: [{ path: 'A.md', title: 'Alpha', isolated: true }], edges: [], generation: 1 })
+    render(<ToastProvider><Graph events={[]} /></ToastProvider>)
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('A.md'))
+    const user = userEvent.setup()
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage unavailable') })
+    await user.click(screen.getByRole('button', { name: /save chart/i }))
+    expect(await screen.findByText('Chart layout could not be saved')).toBeInTheDocument()
+    expect(screen.getByText('Map layout saved on this device.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close notification' }))
+
+    fireEvent.keyDown(screen.getByRole('application'), { key: 'ArrowRight' })
+    await user.click(screen.getByRole('button', { name: 'pin' }))
+    expect(await screen.findByText('Note pinned for this session, but the pin could not be saved')).toBeInTheDocument()
+    expect(cytoscapeMock.classesFor('A.md')).toContain('pinned')
+    await user.click(screen.getByRole('button', { name: 'Close notification' }))
+
+    const removeItem = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('storage unavailable') })
+    await user.click(screen.getByRole('button', { name: /reset chart/i }))
+    expect(await screen.findByText('Chart layout reset for this session, but saved layout could not be cleared')).toBeInTheDocument()
+    await waitFor(() => expect(cytoscapeMock.classesFor('A.md')).not.toContain('pinned'))
+    await user.click(screen.getByRole('button', { name: 'Close notification' }))
+
+    await user.click(screen.getByRole('button', { name: 'pin' }))
+    expect(await screen.findByText('Note pinned for this session, but the pin could not be saved')).toBeInTheDocument()
+    expect(cytoscapeMock.classesFor('A.md')).toContain('pinned')
+    await user.click(screen.getByRole('button', { name: 'Close notification' }))
+    await user.click(screen.getByRole('button', { name: 'unpin' }))
+    expect(await screen.findByText('Note unpinned for this session, but the unpin could not be saved')).toBeInTheDocument()
+    expect(cytoscapeMock.classesFor('A.md')).not.toContain('pinned')
+    setItem.mockRestore()
+    removeItem.mockRestore()
   })
 
   it('refreshes the graph snapshot after a scan event', async () => {
@@ -305,11 +367,94 @@ describe('Graph', () => {
     view.rerender(<Graph events={[QUERY_EVENT]} />)
 
     await waitFor(() => expect(cytoscapeMock.classesFor('B.md')).toContain('query-active'))
-    /* The route advances edge-by-edge and only then highlights the terminal. */
-    expect(cytoscapeMock.animations.length).toBe(2)
+    /* The route animates its edge and highlights the terminal without moving it. */
+    expect(cytoscapeMock.animations.length).toBe(1)
     expect(cytoscapeMock.animations.every(a => a.duration === PULSE_MS)).toBe(true)
-    expect(cytoscapeMock.animations.some(a => a.ids.includes('B.md'))).toBe(true)
+    expect(cytoscapeMock.animations.some(a => a.ids.includes('B.md'))).toBe(false)
     expect(cytoscapeMock.animations.some(a => a.ids.includes('edge-1'))).toBe(true)
+  })
+
+  it('keeps a backward route static and directional with reduced motion', async () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })))
+    mockGraph({
+      nodes: [
+        { path: 'A.md', title: 'A', isolated: false },
+        { path: 'B.md', title: 'B', isolated: false },
+      ],
+      edges: [{ id: 'edge-1', source: 'A.md', target: 'B.md', edge_type: 'wikilink', explicit: true }],
+      generation: 'gen-1',
+    })
+    const view: RenderResult = mount([])
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('A.md'))
+    view.rerender(<Graph events={[event(2, 'query', {
+      graph_refs: ['A.md', 'B.md'],
+      graph_path: [{ source: 'A.md', target: 'B.md', edge_type: 'wikilink', traversal_direction: 'backward' }],
+    })]} />)
+
+    await waitFor(() => expect(cytoscapeMock.classesFor('edge-1')).toContain('flow-reverse'))
+    expect(cytoscapeMock.classesFor('edge-1')).toContain('path-active')
+    expect(cytoscapeMock.animations).toHaveLength(0)
+    expect(cytoscapeMock.positionFor('A.md')).toBeDefined()
+  })
+
+  it('stops an active legacy route when reduced motion changes at runtime', async () => {
+    const listeners: Array<() => void> = []
+    const media = {
+      matches: false,
+      addEventListener: (_type: string, listener: () => void) => listeners.push(listener),
+      removeEventListener: vi.fn(),
+    }
+    vi.stubGlobal('matchMedia', vi.fn(() => media))
+    mockGraph({
+      nodes: [
+        { path: 'A.md', title: 'A', isolated: false },
+        { path: 'B.md', title: 'B', isolated: false },
+      ],
+      edges: [{ id: 'edge-1', source: 'A.md', target: 'B.md', edge_type: 'wikilink', explicit: true }],
+      generation: 'gen-1',
+    })
+    const view: RenderResult = mount([])
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('A.md'))
+    view.rerender(<Graph events={[QUERY_EVENT]} />)
+    await waitFor(() => expect(cytoscapeMock.classesFor('edge-1')).toContain('path-active'))
+
+    media.matches = true
+    listeners.forEach(listener => listener())
+    expect(cytoscapeMock.classesFor('edge-1')).toContain('path-active')
+    expect(cytoscapeMock.stopCalls).toContainEqual(['edge-1'])
+  })
+
+  it('cancels replaced route completions and disposes active route animations on unmount', async () => {
+    cytoscapeMock.asyncAnimations = true
+    mockGraph({
+      nodes: [
+        { path: 'A.md', title: 'A', isolated: false },
+        { path: 'B.md', title: 'B', isolated: false },
+        { path: 'C.md', title: 'C', isolated: false },
+      ],
+      edges: [
+        { id: 'edge-1', source: 'A.md', target: 'B.md', edge_type: 'wikilink', explicit: true },
+        { id: 'edge-2', source: 'B.md', target: 'C.md', edge_type: 'wikilink', explicit: true },
+      ],
+      generation: 'gen-1',
+    })
+    const view: RenderResult = mount([])
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('A.md'))
+    view.rerender(<Graph events={[QUERY_EVENT]} />)
+    await waitFor(() => expect(cytoscapeMock.pendingAnimations).toHaveLength(1))
+    const replaced = cytoscapeMock.pendingAnimations[0]
+    view.rerender(<Graph events={[event(2, 'query', {
+      graph_refs: ['B.md', 'C.md'],
+      graph_path: [{ source: 'B.md', target: 'C.md', edge_type: 'wikilink' }],
+    })]} />)
+    await waitFor(() => expect(cytoscapeMock.classesFor('edge-2')).toContain('path-active'))
+    expect(replaced.cancelled).toBe(true)
+    cytoscapeMock.completeAnimation(replaced)
+    expect(cytoscapeMock.classesFor('edge-1')).not.toContain('path-active')
+
+    view.unmount()
+    expect(cytoscapeMock.stopCalls).toContainEqual(['edge-2'])
+    expect(cytoscapeMock.classesFor('edge-2')).not.toContain('path-active')
   })
 
   it('ignores out-of-order graph fetch responses so only the latest wins', async () => {

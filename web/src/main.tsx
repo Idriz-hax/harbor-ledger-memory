@@ -4,6 +4,8 @@ import cytoscape, { Core, ElementDefinition } from 'cytoscape'
 import {
   Alert,
   Box,
+  Card,
+  CardContent,
   Button,
   Checkbox,
   Chip,
@@ -16,6 +18,7 @@ import {
   DialogTitle,
   FormControl,
   FormControlLabel,
+  Grid,
   IconButton,
   InputLabel,
   ListItem,
@@ -24,16 +27,24 @@ import {
   ListItemText,
   MenuItem,
   Paper,
+  Stack,
   Select,
   TextField,
   ThemeProvider,
   Typography,
   ToggleButton,
   ToggleButtonGroup,
+  Tooltip,
 } from '@mui/material'
+import useMediaQuery from '@mui/material/useMediaQuery'
 import './styles.css'
+import { ApprovalOutlined, HistoryOutlined, SettingsOutlined, Check, Close, Add, ExpandLess, ExpandMore, DeleteOutline, History, Refresh, CreateNewFolder, Edit, Save, Done, ClearAll, Cancel, ContentCopy, Visibility, VisibilityOff } from '@mui/icons-material'
 import { DEFAULT_PRESET, makeAppTheme, presetFor, type ChartPreset } from './appTheme'
 import { TideAtlas } from './TideAtlas'
+import { ToastProvider } from './ToastProvider'
+import { useToast } from './ToastProvider'
+import { AppButton, AppCheckboxField, AppIconButton, AppSelect, AppTextField } from './components/ui/ModalControls'
+import { UtilityDialog } from './components/ui/UtilityDialog'
 import '@fontsource/newsreader/400.css'
 import '@fontsource/newsreader/600.css'
 import '@fontsource/ibm-plex-sans/400.css'
@@ -49,6 +60,8 @@ const SCREEN_META: Record<Screen, { label: string; icon: string; description: st
   settings: { label: 'Settings', icon: '⌑', description: 'Configure access, tokens, and audit' },
   'activity-history': { label: 'Activity history', icon: '⌑', description: 'Review activity history' },
 }
+const UTILITY_SCREENS: Exclude<Screen, 'graph'>[] = ['approvals', 'activity-history', 'settings']
+const SCREEN_ICONS: Record<Exclude<Screen, 'graph'>, typeof ApprovalOutlined> = { approvals: ApprovalOutlined, settings: SettingsOutlined, 'activity-history': HistoryOutlined }
 export type Activity = { id: number; event_type: string; created_at: string; payload: Record<string, unknown> }
 export const mergeActivityEvents = (history: Activity[], current: Activity[]) => {
   const currentIds = new Set(current.map(event => event.id))
@@ -185,16 +198,16 @@ function FolderPermissionTree({ folders, rules, onChange }: { folders: string[];
     const displayPath = node.path === '.' ? 'vault root' : node.path
     return <Box key={node.path} sx={{ pl: { xs: depth * 1, sm: depth * 1.5 } }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 0.75, flexWrap: 'wrap' }}>
-        {node.children.length > 0 ? <Button size="small" sx={{ minWidth: 32, px: 0.5 }} aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${displayPath}`} onClick={() => setExpanded(previous => { const next = new Set(previous); next.has(node.path) ? next.delete(node.path) : next.add(node.path); return next })}>{isExpanded ? '▼' : '▶'}</Button> : <Box sx={{ width: 32 }} />}
+        {node.children.length > 0 ? <AppIconButton label={`${isExpanded ? 'Collapse' : 'Expand'} ${displayPath}`} icon={isExpanded ? <ExpandLess /> : <ExpandMore />} onClick={() => setExpanded(previous => { const next = new Set(previous); next.has(node.path) ? next.delete(node.path) : next.add(node.path); return next })} /> : <Box sx={{ width: 44 }} />}
         <Box sx={{ flex: '1 1 150px', minWidth: 0 }}>
           <Typography variant="body2" sx={{ fontFamily: '"IBM Plex Mono", monospace', overflowWrap: 'anywhere' }}>{displayPath}</Typography>
           <Typography variant="caption" color="text.secondary">{own ? `explicit ${own.access}` : inherited ? `inherited from ${inherited.path === '.' ? 'vault root' : inherited.path}` : 'default read'}</Typography>
         </Box>
         <Chip size="small" variant={own ? 'filled' : 'outlined'} label={`${own ? 'override' : 'effective'} · ${inherited?.access ?? 'read'}`} />
-        <Select native size="small" value={inherited?.access ?? 'read'} onChange={event => setAccess(node.path, event.target.value)} inputProps={{ 'aria-label': `Permission for ${displayPath}` }} sx={{ minWidth: { xs: 125, sm: 150 } }}>
+        <AppSelect native size="small" value={inherited?.access ?? 'read'} onChange={event => setAccess(node.path, String(event.target.value))} inputProps={{ 'aria-label': `Permission for ${displayPath}` }} sx={{ minWidth: { xs: 125, sm: 150 } }}>
           <option value="read">read only</option><option value="propose-write">ask to write</option><option value="auto-write">allow writes</option><option value="none">no access</option>
-        </Select>
-        {own && <Button size="small" color="error" onClick={() => removeAccess(node.path)}>Remove override</Button>}
+        </AppSelect>
+        {own && <AppButton size="small" color="error" onClick={() => removeAccess(node.path)}>Remove override</AppButton>}
       </Box>
       {isExpanded && node.children.map(child => item(child, depth + 1))}
     </Box>
@@ -202,9 +215,8 @@ function FolderPermissionTree({ folders, rules, onChange }: { folders: string[];
 
   return <Box sx={{ display: 'grid', gap: 1.5 }}>
     <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-      <TextField size="small" label="Filter folders" value={filter} onChange={event => setFilter(event.target.value)} inputProps={{ 'aria-label': 'Filter vault folders' }} sx={{ flex: '1 1 220px' }} />
-      <Button size="small" onClick={() => setExpanded(new Set(allPaths(tree.children).concat('.')))}>Expand all</Button>
-      <Button size="small" onClick={() => setExpanded(new Set(['.']))}>Collapse all</Button>
+      <AppTextField label="Filter folders" value={filter} onChange={event => setFilter(event.target.value)} inputProps={{ 'aria-label': 'Filter vault folders' }} sx={{ flex: '1 1 220px' }} />
+      <Box className="utility-action-bar" role="toolbar" aria-label="Folder tree actions"><AppIconButton label="Expand all folders" icon={<ExpandMore />} onClick={() => setExpanded(new Set(allPaths(tree.children).concat('.')))} /><AppIconButton label="Collapse all folders" icon={<ExpandLess />} onClick={() => setExpanded(new Set(['.']))} /></Box>
     </Box>
     <Typography variant="body2" color="text.secondary">Set an explicit override on any folder. Unlisted folders use the nearest inherited access.</Typography>
     <Box sx={{ maxHeight: { xs: 360, sm: 440 }, overflow: 'auto' }}>{item(tree, 0)}</Box>
@@ -212,40 +224,36 @@ function FolderPermissionTree({ folders, rules, onChange }: { folders: string[];
 }
 
 function TokenEditor({ open, mode, tokenName, principal, principalBound, onPrincipalChange, rules, folders, admin, approveOwn, busy, error, created, revealed, copied, onClose, onNameChange, onRulesChange, onAdminChange, onApproveOwnChange, onSubmit, onReveal, onCopy }: TokenEditorProps) {
-  return <Dialog open={open} onClose={busy ? undefined : onClose} fullWidth maxWidth="sm" aria-labelledby="token-editor-title">
-    <DialogTitle id="token-editor-title">{mode === 'create' ? 'Generate token' : `Edit token ${tokenName}`}</DialogTitle>
-    <DialogContent dividers>
+  return <UtilityDialog open={open} onClose={busy ? undefined : onClose} fullWidth maxWidth="sm" titleId="token-editor-title" title={mode === 'create' ? 'Generate token' : `Edit token ${tokenName}`} actions={!created ? <Box className="utility-action-bar" role="toolbar" aria-label="Token editor actions"><AppButton onClick={onClose} disabled={busy}>{mode === 'edit' ? `Close editor for ${tokenName}` : 'Cancel'}</AppButton><AppButton variant="contained" onClick={onSubmit} disabled={busy} aria-busy={busy}>{busy ? (mode === 'create' ? 'Generating…' : 'Saving…') : mode === 'create' ? 'Generate token' : `Save token ${tokenName}`}</AppButton></Box> : <Box className="utility-action-bar" role="toolbar" aria-label="Token editor actions"><AppButton onClick={onClose}>Done</AppButton></Box>}>
       {created ? <Box sx={{ display: 'grid', gap: 2 }}>
         <Alert severity="success">Token created. The secret is shown only once.</Alert>
         <Box component="code" role="status" translate="no" sx={{ p: 1.5, border: 1, borderColor: 'divider', fontFamily: '"IBM Plex Mono", monospace', overflowWrap: 'anywhere' }}>{revealed ? created.token : '•'.repeat(Math.min(32, Math.max(16, created.token.length)))}</Box>
-        <Box sx={{ display: 'flex', gap: 1 }}><Button variant="contained" onClick={onCopy}>{copied ? 'Copied ✓' : 'Copy token'}</Button><Button variant="outlined" onClick={onReveal}>{revealed ? 'Hide token' : 'Reveal token'}</Button></Box>
+        <Box className="utility-action-bar" role="toolbar" aria-label="Token secret actions"><AppButton variant="contained" onClick={onCopy}>{copied ? 'Copied ✓' : 'Copy token'}</AppButton><AppButton variant="outlined" onClick={onReveal}>{revealed ? 'Hide token' : 'Reveal token'}</AppButton></Box>
       </Box> : <Box sx={{ display: 'grid', gap: 2 }}>
-        <TextField autoFocus={mode === 'create'} id="token-name" size="small" label="Token name" name="token-name" autoComplete="off" value={tokenName} disabled={mode === 'edit'} onChange={e => onNameChange(e.target.value)} placeholder={`${tokenNameSuggestion()}…`} inputProps={{ spellCheck: false }} />
-        <TextField label="Agent principal" size="small" value={principal} onChange={e => onPrincipalChange(e.target.value)} inputProps={{ readOnly: principalBound, spellCheck: false }} helperText={principalBound ? 'This binding cannot be changed or cleared. Revoke and create a new token instead.' : 'Optional; once assigned, this binding cannot be changed or cleared.'} />
+        <AppTextField autoFocus={mode === 'create'} id="token-name" label="Token name" name="token-name" autoComplete="off" value={tokenName} disabled={mode === 'edit'} onChange={e => onNameChange(e.target.value)} placeholder={`${tokenNameSuggestion()}…`} inputProps={{ spellCheck: false }} />
+        <AppTextField label="Agent principal" value={principal} onChange={e => onPrincipalChange(e.target.value)} inputProps={{ readOnly: principalBound, spellCheck: false }} helperText={principalBound ? 'This binding cannot be changed or cleared. Revoke and create a new token instead.' : 'Optional; once assigned, this binding cannot be changed or cleared.'} />
         <Typography variant="caption" color="text.secondary">Private-memory access also depends on server configuration and folder ACLs.</Typography>
         <Box>
           <Typography component="div" variant="subtitle2" sx={{ mb: 1 }}>Folder permissions</Typography>
           <FolderPermissionTree folders={folders} rules={rules} onChange={onRulesChange} />
         </Box>
-        <FormControlLabel control={<Checkbox checked={admin} onChange={e => onAdminChange(e.target.checked)} />} label="Admin — can manage tokens" />
-        <FormControlLabel control={<Checkbox checked={approveOwn} onChange={e => onApproveOwnChange(e.target.checked)} />} label="Approve own proposals" />
+        <AppCheckboxField checked={admin} onChange={e => onAdminChange(e.target.checked)} label="Admin — can manage tokens" />
+        <AppCheckboxField checked={approveOwn} onChange={e => onApproveOwnChange(e.target.checked)} label="Approve own proposals" />
         {error && <Alert severity="error" role="alert">{error}</Alert>}
       </Box>}
-    </DialogContent>
-    {!created && <DialogActions><Button onClick={onClose} disabled={busy}>{mode === 'edit' ? `Close editor for ${tokenName}` : 'Cancel'}</Button><Button variant="contained" onClick={onSubmit} disabled={busy} aria-busy={busy} startIcon={busy ? <CircularProgress size={14} /> : undefined}>{busy ? (mode === 'create' ? 'Generating…' : 'Saving…') : mode === 'create' ? 'Generate token' : `Save token ${tokenName}`}</Button></DialogActions>}
-    {created && <DialogActions><Button onClick={onClose}>Done</Button></DialogActions>}
-  </Dialog>
+  </UtilityDialog>
 }
 
 /* --- App shell --- */
 export function App() {
+  const isMobileViewport = useMediaQuery('(max-width:700px)', { noSsr: true })
   const [publicGraphOnly, setPublicGraphOnly] = useState(false)
   const [uiModeLoaded, setUiModeLoaded] = useState(false)
   const [uiModeError, setUiModeError] = useState('')
   const [screen, setScreen] = useState<Screen>(() => {
     const saved = sessionStorage.getItem(RETURN_SCREEN_KEY)
     sessionStorage.removeItem(RETURN_SCREEN_KEY)
-    return saved === 'approvals' || saved === 'settings' ? saved : 'graph'
+    return saved === 'approvals' || saved === 'settings' || saved === 'activity-history' ? saved : 'graph'
   })
   const [events, setEvents] = useState<Activity[]>([])
   const [connected, setConnected] = useState(false)
@@ -329,56 +337,55 @@ export function App() {
 
   return (
     <ThemeProvider theme={makeAppTheme(preset)}>
-      <CssBaseline />
+      <ToastProvider><CssBaseline />
       {!uiModeLoaded ? <Box component="main" role={uiModeError ? undefined : 'status'} aria-live="polite" sx={{ minHeight: '100vh', display: 'grid', placeItems: 'center', p: 3 }}>
         {uiModeError
           ? <Alert severity="error" role="alert" action={<Button color="inherit" onClick={loadUiMode}>Retry</Button>}>Unable to load the application mode. {uiModeError}</Alert>
           : <Typography color="text.secondary">Loading application…</Typography>}
       </Box> :
-      <Box className="app-shell" sx={{ display: 'flex', minHeight: '100vh', background: 'transparent' }}>
-        <Box component="aside" className="app-sidebar" sx={{ width: 252, flexShrink: 0, p: 3, borderRight: 1, borderColor: 'divider', bgcolor: 'background.paper', display: 'flex', flexDirection: 'column', gap: 1 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, pb: 3, mb: 2, borderBottom: 1, borderColor: 'divider' }}>
-            <Box component="span" aria-hidden sx={{ display: 'grid', width: 38, height: 38, placeItems: 'center', borderRadius: '50%', border: 1, borderColor: 'secondary.main', color: 'secondary.main', fontSize: 17 }}>✦</Box>
+      <Box className="workspace-frame">
+         <Box component="aside" className="app-sidebar">
+          <Box className="app-brand">
+            <Box component="span" aria-hidden className="app-brand-mark"><svg viewBox="0 0 32 32"><path d="M7 23h18M10 19V9h12v10M16 9V5m-5 4h10M8 26h16" /></svg></Box>
             <Box>
-              <Typography sx={{ fontWeight: 700, fontSize: 13, letterSpacing: '.12em' }}>HARBOR LEDGER</Typography>
-              <Typography variant="caption" color="text.secondary" sx={{ fontFamily: '"IBM Plex Mono", monospace', letterSpacing: '.12em' }}>MEMORY SERVICE</Typography>
+              <Typography className="app-brand-name">HARBOR LEDGER</Typography>
+              <Typography variant="caption" color="text.secondary" className="app-brand-caption">MEMORY SERVICE</Typography>
             </Box>
           </Box>
-          <nav className="app-primary-nav" aria-label="Primary navigation">
+          {!publicGraphOnly && <nav className="app-primary-nav" aria-label="Utility pages">
             <List disablePadding>
-              {(publicGraphOnly ? ['graph'] as Screen[] : ['graph', 'approvals', 'settings'] as Screen[]).map((item, index) => (
-                <ListItem key={item} disablePadding sx={{ mb: 1 }}>
+              {UTILITY_SCREENS.map(item => (
+                <ListItem key={item} disablePadding className="app-nav-item">
                   <ListItemButton
-                    selected={screen === item || (item === 'settings' && screen === 'activity-history')}
+                    selected={screen === item}
                     onClick={() => setScreen(item)}
                     aria-label={`${SCREEN_META[item].label} — ${SCREEN_META[item].description}`}
-                    aria-current={screen === item || (item === 'settings' && screen === 'activity-history') ? 'page' : undefined}
+                    aria-current={screen === item ? 'page' : undefined}
                     title={SCREEN_META[item].label}
-                    sx={{ minHeight: 52, gap: 1.5 }}
+                    className="app-nav-link"
                   >
-                    <ListItemText primary={<Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>{SCREEN_META[item].label}{item === 'approvals' && pendingApprovals > 0 && <Chip size="small" color="secondary" label={pendingApprovals} aria-label={`${pendingApprovals} pending approvals`} sx={{ height: 20, minWidth: 20, fontSize: 11 }} />}</Box>} primaryTypographyProps={{ component: 'div', variant: 'subtitle2', fontWeight: 600 }} />
+                    <ListItemText primary={<Box component="span" className="app-nav-icon" sx={{ position: 'relative', display: 'inline-flex' }} aria-hidden="true">{React.createElement(SCREEN_ICONS[item])}{item === 'approvals' && pendingApprovals > 0 && <Chip size="small" color="secondary" label={pendingApprovals} aria-label={`${pendingApprovals} pending approvals`} sx={{ height: 18, minWidth: 18, position: 'absolute', top: -10, right: -12, fontSize: 10 }} />}</Box>} primaryTypographyProps={{ component: 'div', variant: 'subtitle2', fontWeight: 600 }} />
                   </ListItemButton>
                 </ListItem>
               ))}
             </List>
-          </nav>
-          {!publicGraphOnly && <Box sx={{ mt: 'auto', pt: 2, borderTop: 1, borderColor: 'divider', display: 'flex', alignItems: 'center', gap: 1, color: 'text.secondary', fontSize: 12 }}>
+           </nav>}
+          {!publicGraphOnly && <Box className="app-connection" role="status" aria-label={connected ? 'Activity stream connected' : 'Reconnecting to activity stream'}>
             <Box component="span" aria-hidden sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: connected ? 'success.main' : 'error.main', display: 'inline-block', flexShrink: 0 }} />
-            <span>{connected ? 'activity connected' : 'reconnecting'}</span>
           </Box>}
         </Box>
-        <Box component="main" sx={{ flexGrow: 1, width: '100%', minWidth: 0, p: { xs: 2, sm: 3, md: 4 }, display: 'flex', flexDirection: 'column', gap: 2, maxWidth: 'none' }}>
-          <Box component="header" sx={{ mb: 1 }}>
-            <Typography variant="overline" color="text.secondary" sx={{ display: 'block', mb: 1 }}>LOCAL · PRIVATE · AUDITABLE MEMORY</Typography>
-            <Typography variant="h1" sx={{ fontSize: { xs: '2.2rem', md: '3.2rem' } }}>{SCREEN_META[screen].label}</Typography>
-          </Box>
-          {error && <Alert severity="error">{error}</Alert>}
-          {screen === 'graph' && uiModeLoaded && <TideAtlas events={events} onRefresh={refresh} publicGraphOnly={publicGraphOnly} />}
-          {screen === 'approvals' && <Approvals onPendingCountChange={setPendingApprovals} />}
-          {(screen === 'settings' || screen === 'activity-history') && <Settings history={screen === 'activity-history'} onViewHistory={() => setScreen('activity-history')} onBackToSettings={() => setScreen('settings')} />}
+        <Box component="main" className="app-main">
+          {error && screen === 'graph' && <Alert severity="error">{error}</Alert>}
+          {uiModeLoaded && <TideAtlas events={events} onRefresh={refresh} publicGraphOnly={publicGraphOnly} />}
+          {!publicGraphOnly && <UtilityDialog open={screen !== 'graph'} onClose={() => setScreen('graph')} fullWidth maxWidth="lg" fullScreen={isMobileViewport} titleId="workspace-dialog-title" titleComponent="h1" titleClassName="workspace-dialog-title utility-modal-title" title={SCREEN_META[screen === 'graph' ? 'settings' : screen].label} titleActions={<AppIconButton label="Close" onClick={() => setScreen('graph')} icon={<span aria-hidden>×</span>} />} PaperProps={{ className: `utility-modal utility-modal-${screen}` }}>
+                {error && <Alert severity="error">{error}</Alert>}
+               {screen === 'approvals' && <Approvals onPendingCountChange={setPendingApprovals} />}
+                {(screen === 'settings' || screen === 'activity-history') && <Settings history={screen === 'activity-history'} />}
+          </UtilityDialog>}
         </Box>
       </Box>
       }
+      </ToastProvider>
     </ThemeProvider>
   )
 }
@@ -391,6 +398,8 @@ type GraphSnapshot = { nodes: GraphNodeData[]; edges: GraphEdgeData[]; generatio
 type PathSegment = { source: string; target: string; edge_type?: string; traversal_direction?: 'forward' | 'backward' }
 type GraphPhase = 'loading' | 'ready' | 'error'
 type AnyCollection = ReturnType<Core['elements']>
+type PulseRouteSegment = { edge: AnyCollection; className: string; reverse: boolean; departure: AnyCollection; arrival: AnyCollection; transitClass: string }
+type GraphPulse = { cancelled: boolean; motionDisabled: boolean; route: PulseRouteSegment[]; terminal: AnyCollection | null; nodeClass?: string; nodeEles: AnyCollection | null; edgeEles: AnyCollection | null; cleanupTimer: number | null }
 
 /* Live trails advance one real graph edge at a time, then briefly mark the
    destination before returning every element to its ordinary category colour. */
@@ -426,7 +435,7 @@ const readGraphLayout = (): GraphLayoutState => {
   } catch { return { positions: {}, pinned: [] } }
 }
 const writeGraphLayout = (layout: GraphLayoutState) => {
-  try { localStorage.setItem(GRAPH_LAYOUT_KEY, JSON.stringify(layout)) } catch { /* Storage is optional. */ }
+  try { localStorage.setItem(GRAPH_LAYOUT_KEY, JSON.stringify(layout)); return true } catch { /* Storage is optional. */ return false }
 }
 
 const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [])
@@ -451,6 +460,7 @@ const convexHull = (points: Position[]) => {
     hull.push(point)
     return hull
   }, [])
+
   const lower = build(sorted)
   const upper = build([...sorted].reverse())
   return [...lower.slice(0, -1), ...upper.slice(0, -1)]
@@ -482,6 +492,7 @@ const gasPath = (points: Position[]) => {
 }
 
 export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: () => void }) {
+  const { notify } = useToast()
   const ref = useRef<HTMLDivElement>(null)
   const graphCardRef = useRef<HTMLDivElement>(null)
   const cy = useRef<Core | null>(null)
@@ -506,7 +517,7 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
   const pendingEvents = useRef<Activity[]>([])
   /* Most recent flow event — replayed after rebuilds so refreshed nodes stay highlighted. */
   const lastFlowEvent = useRef<Activity | null>(null)
-  const pulse = useRef<{ cancelled: boolean; nodeEles: AnyCollection | null; edgeEles: AnyCollection | null; cleanupTimer: number | null } | null>(null)
+  const pulse = useRef<GraphPulse | null>(null)
   const alive = useRef(true)
   const unmounting = useRef(false)
   /* Monotonic fetch sequence: only the latest graph fetch may commit state,
@@ -526,10 +537,49 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
       const current = pulse.current
       if (current) {
         current.cancelled = true
-        current.nodeEles?.stop()
-        current.edgeEles?.stop()
+        current.nodeEles?.stop().removeClass(NODE_ACTIVITY_CLASSES)
+        current.edgeEles?.stop().removeClass(FLOW_EDGE_CLASSES)
+        cy.current?.nodes().removeClass(TRANSIT_NODE_CLASSES)
         if (current.cleanupTimer !== null) window.clearTimeout(current.cleanupTimer)
       }
+    }
+  }, [])
+
+  useEffect(() => {
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+    if (!media) return
+    const stopPulse = () => {
+      if (!media.matches) return
+      const current = pulse.current
+      if (!current) return
+      current.motionDisabled = true
+      current.nodeEles?.stop()
+      current.edgeEles?.stop()
+      const core = cy.current
+      if (!core) return
+      core.batch(() => current.route.forEach(segment => {
+        if (segment.departure.length) segment.departure.addClass(segment.transitClass)
+        segment.edge.addClass(segment.className)
+        segment.arrival.addClass(segment.transitClass)
+      }))
+      if (current.terminal?.length && current.nodeClass) current.terminal.addClass(current.nodeClass)
+      current.nodeEles = current.terminal
+      current.edgeEles = core.edges().filter(edge => edge.hasClass('path-active'))
+      if (current.cleanupTimer === null) current.cleanupTimer = window.setTimeout(() => {
+        core.batch(() => {
+          current.nodeEles?.removeClass(NODE_ACTIVITY_CLASSES)
+          current.edgeEles?.removeClass(FLOW_EDGE_CLASSES)
+          core.nodes().removeClass(TRANSIT_NODE_CLASSES)
+        })
+        if (pulse.current === current) pulse.current = null
+      }, TRAIL_HOLD_MS)
+    }
+    if (media.addEventListener) media.addEventListener('change', stopPulse)
+    else media.addListener?.(stopPulse)
+    stopPulse()
+    return () => {
+      if (media.removeEventListener) media.removeEventListener('change', stopPulse)
+      else media.removeListener?.(stopPulse)
     }
   }, [])
 
@@ -562,7 +612,7 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
 
   /* --- Live activity playback: traverse the real route in order, leave a
       brief trail, then illuminate only the terminal note. --- */
-  const startPulse = useCallback((core: Core, route: Array<{ edge: AnyCollection; className: string; reverse: boolean; departure: AnyCollection; arrival: AnyCollection; transitClass: string }>, terminal: AnyCollection | null, nodeClass?: string) => {
+  const startPulse = useCallback((core: Core, route: PulseRouteSegment[], terminal: AnyCollection | null, nodeClass?: string) => {
     const prev = pulse.current
     if (prev) {
       prev.cancelled = true
@@ -570,17 +620,17 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
       prev.edgeEles?.stop()
       if (prev.cleanupTimer !== null) window.clearTimeout(prev.cleanupTimer)
     }
-    const handle = { cancelled: false, nodeEles: null as AnyCollection | null, edgeEles: null as AnyCollection | null, cleanupTimer: null as number | null }
-    pulse.current = handle
     const motionDuration = prefersReducedMotion() ? 0 : PULSE_MS
+    const handle: GraphPulse = { cancelled: false, motionDisabled: motionDuration === 0, route, terminal, nodeClass, nodeEles: null, edgeEles: null, cleanupTimer: null }
+    pulse.current = handle
     const finish = () => {
       if (handle.cancelled) return
       if (terminal?.length && nodeClass) {
         terminal.addClass(nodeClass)
-         terminal.animate({ style: { width: 25 }, duration: motionDuration, easing: 'ease-out' })
         handle.nodeEles = terminal
       }
       handle.edgeEles = core.edges().filter(edge => edge.hasClass('path-active'))
+      if (handle.cleanupTimer !== null) return
       handle.cleanupTimer = window.setTimeout(() => {
         if (handle.cancelled) return
         core.batch(() => {
@@ -591,8 +641,27 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
         if (pulse.current === handle) pulse.current = null
       }, TRAIL_HOLD_MS)
     }
+    if (motionDuration === 0) {
+      core.batch(() => route.forEach(segment => {
+        if (!segment.edge.length) return
+        if (segment.departure.length) segment.departure.addClass(segment.transitClass)
+        segment.edge.addClass(segment.className)
+        segment.arrival.addClass(segment.transitClass)
+      }))
+      finish()
+      return
+    }
     const step = (index: number) => {
       if (handle.cancelled) return
+      if (handle.motionDisabled || prefersReducedMotion()) {
+        core.batch(() => route.slice(index).forEach(segment => {
+          if (segment.departure.length) segment.departure.addClass(segment.transitClass)
+          segment.edge.addClass(segment.className)
+          segment.arrival.addClass(segment.transitClass)
+        }))
+        finish()
+        return
+      }
       const segment = route[index]
       if (!segment) { finish(); return }
       if (index === 0) segment.departure.addClass(segment.transitClass)
@@ -871,8 +940,8 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
         { selector: 'node.focused', style: { 'text-opacity': 1, 'font-size': 10, 'font-weight': 600, 'text-outline-width': 3, 'text-outline-color': '#0b1117', 'text-margin-y': -18, 'z-index': 9999 } as any },
         { selector: 'node.query-active', style: { 'background-color': '#59d9b1', 'border-width': 3, 'border-color': '#c9fff0', 'border-opacity': 1, 'opacity': 1 } as any },
         { selector: 'node.scan-active', style: { 'background-color': '#75cfc1', 'border-width': 3, 'border-color': '#d8fff7', 'border-opacity': 1, 'opacity': 1 } as any },
-        { selector: 'node.proposal-active', style: { 'background-color': '#f2b84b', 'border-width': 3, 'border-color': '#fff0c7', 'border-opacity': 1, 'opacity': 1 } as any },
-        { selector: 'node.write-active', style: { 'background-color': '#d99a36', 'border-width': 3, 'border-color': '#fff0c7', 'border-opacity': 1, 'opacity': 1 } as any },
+        { selector: 'node.proposal-active', style: { 'background-color': '#e0b35f', 'border-width': 3, 'border-color': '#f7dfaa', 'border-opacity': 1, 'opacity': 1 } as any },
+        { selector: 'node.write-active', style: { 'background-color': '#d99a36', 'border-width': 3, 'border-color': '#f7dfaa', 'border-opacity': 1, 'opacity': 1 } as any },
         {
           selector: 'edge',
           style: {
@@ -1012,9 +1081,6 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
       setSelectedPath(node.id())
       cy.current?.nodes().removeClass('focused')
       node.addClass('focused')
-       if (!prefersReducedMotion()) node.animate({ position: { x: node.position('x') + 5, y: node.position('y') + 5 }, duration: 100 }, () => {
-         node.animate({ position: { x: node.position('x') - 5, y: node.position('y') - 5 }, duration: 100 })
-       })
     })
 
     /* Replay events that arrived before this core existed, then replay the most
@@ -1085,14 +1151,17 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
     if (!core) return
     const positions: GraphLayoutState['positions'] = {}
     core.nodes().forEach(node => { positions[node.id()] = node.position() })
-    writeGraphLayout({ positions, pinned: [...pinnedPaths] })
+    const saved = writeGraphLayout({ positions, pinned: [...pinnedPaths] })
     setLayoutNotice('Map layout saved on this device.')
+    notify({ message: saved ? 'Chart layout saved' : 'Chart layout could not be saved', severity: saved ? 'success' : 'error' })
   }
   const resetLayout = () => {
-    try { localStorage.removeItem(GRAPH_LAYOUT_KEY) } catch { /* Storage is optional. */ }
+    let cleared = true
+    try { localStorage.removeItem(GRAPH_LAYOUT_KEY) } catch { cleared = false /* Storage is optional. */ }
     setPinnedPaths(new Set())
     setLayoutEpoch(previous => previous + 1)
     setLayoutNotice('Saved map layout cleared. Refresh to reflow the map.')
+    notify({ message: cleared ? 'Chart layout reset' : 'Chart layout reset for this session, but saved layout could not be cleared', severity: cleared ? 'success' : 'error' })
   }
   const toggleFullscreen = async () => {
     try {
@@ -1115,16 +1184,16 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
   }, [])
   const togglePin = () => {
     if (!selectedPath) return
-    setPinnedPaths(previous => {
-      const next = new Set(previous)
-      if (next.has(selectedPath)) next.delete(selectedPath)
-      else next.add(selectedPath)
-      const node = cy.current?.getElementById(selectedPath)
-      if (next.has(selectedPath)) node?.addClass('pinned')
-      else node?.removeClass('pinned')
-      writeGraphLayout({ ...readGraphLayout(), pinned: [...next] })
-      return next
-    })
+    const next = new Set(pinnedPaths)
+    const pinning = !next.has(selectedPath)
+    if (pinning) next.add(selectedPath)
+    else next.delete(selectedPath)
+    setPinnedPaths(next)
+    const node = cy.current?.getElementById(selectedPath)
+    if (pinning) node?.addClass('pinned')
+    else node?.removeClass('pinned')
+    const saved = writeGraphLayout({ ...readGraphLayout(), pinned: [...next] })
+    notify({ message: saved ? `Note ${pinning ? 'pinned' : 'unpinned'}` : `Note ${pinning ? 'pinned' : 'unpinned'} for this session, but the ${pinning ? 'pin' : 'unpin'} could not be saved`, severity: saved ? 'success' : 'error' })
   }
 
   const moveSelection = useCallback((delta: number) => {
@@ -1182,7 +1251,6 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
           </Select>
         </label>
         <FormControlLabel className="graph-toggle" control={<Checkbox checked={showDisconnected} onChange={e => setShowDisconnected(e.target.checked)} />} label={`show ${disconnectedCount} unlinked`} />
-        <span className="graph-flow-state"><i />activity connected</span>
         <Box className="graph-layout-actions" sx={{ ml: 'auto', display: 'flex', gap: 1 }}>
           <Button size="small" variant="outlined" onClick={saveLayout}>save chart</Button>
           <Button size="small" variant="outlined" onClick={resetLayout}>reset chart</Button>
@@ -1339,18 +1407,20 @@ function AuditEventRow({ event, eventLabel }: { event: Activity; eventLabel: str
   const text = (value: unknown) => typeof value === 'string' ? value : ''
   const actorText = redacted ? 'Details visible to admin tokens only' : [text(actor.source), text(actor.name), text(actor.agent_principal)].filter(Boolean).join(' · ') || 'Actor unavailable (legacy event)'
   const targetText = [text(target.name), text(target.agent_principal)].filter(Boolean).join(' · ')
-  return <Box className="audit-row" sx={{ display: 'grid', gap: 0.5, p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1.5, my: 0.5, overflowWrap: 'anywhere' }}>
+  return <Paper elevation={0} className="audit-row" sx={{ display: 'grid', gap: 0.5, p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1.5, my: 0.5, overflowWrap: 'anywhere' }}>
     <Typography variant="body2"><strong>{eventLabel}</strong>{targetText ? ` · ${targetText}` : ''}{text(payload.path) ? ` · ${text(payload.path)}` : ''}{text(payload.status) ? ` · ${text(payload.status)}` : ''}</Typography>
     <Typography variant="caption" color="text.secondary">{actorText} · <time dateTime={event.created_at}>{formatCreated(event.created_at) || 'Date unavailable'}</time></Typography>
-  </Box>
+  </Paper>
 }
 
-export function Settings({ approvals = false, history = false, onViewHistory, onBackToSettings, onPendingCountChange }: { approvals?: boolean; history?: boolean; onViewHistory?: () => void; onBackToSettings?: () => void; onPendingCountChange?: (count: number) => void } = {}) {
+export function Settings({ approvals = false, history = false, onPendingCountChange }: { approvals?: boolean; history?: boolean; onPendingCountChange?: (count: number) => void } = {}) {
+  const { notify } = useToast()
   const [settings, setSettings] = useState<any>(null)
   const [settingsError, setSettingsError] = useState('')
   const [settingsLoading, setSettingsLoading] = useState(false)
   const [fallbackFolders, setFallbackFolders] = useState<string[]>([])
   const [writes, setWrites] = useState<WriteProposal[] | null>(null)
+  const [selectedWriteId, setSelectedWriteId] = useState<number | null>(null)
   const [writesError, setWritesError] = useState('')
   const [writesStale, setWritesStale] = useState('')
   const [busy, setBusy] = useState<{ id: number; action: 'approve' | 'reject' } | null>(null)
@@ -1369,7 +1439,7 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
     setActivity(null); setActivityError('')
     return api<{ events?: Activity[] }>('/api/v1/activity?limit=500').then(r => setActivity(r.events ?? [])).catch(e => setActivityError(e instanceof Error ? e.message : 'failed to load activity'))
   }, [])
-  useEffect(() => { if (!approvals) void loadActivity() }, [approvals, loadActivity])
+  useEffect(() => { if (history && !approvals) void loadActivity() }, [approvals, history, loadActivity])
   const [tokenAdmin, setTokenAdmin] = useState(false)
   const [approveOwnProposals, setApproveOwnProposals] = useState(false)
   const [generating, setGenerating] = useState(false)
@@ -1395,6 +1465,7 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
   const [confirmClearMemoryState, setConfirmClearMemoryState] = useState(false)
   const [trustStatus, setTrustStatus] = useState<Status | null>(null)
   const [trustStatusError, setTrustStatusError] = useState('')
+  const [settingsSection, setSettingsSection] = useState('access')
   const loadTrustStatus = useCallback(() => {
     setTrustStatus(null); setTrustStatusError('')
     return api<Status>('/api/v1/status').then(status => { setTrustStatus(status); setTrustStatusError('') }).catch(error => setTrustStatusError(error instanceof Error ? error.message : 'failed to load trust status'))
@@ -1490,10 +1561,11 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
     try {
       const r = await api<{ token: string } & TokenSummary>('/api/v1/tokens', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, rules: editorRules, admin: tokenAdmin, approve_own_proposals: approveOwnProposals, ...(principal ? { agent_principal: principal } : {}) }) })
       setJustCreated({ name, token: r.token })
+      notify({ message: 'Token created', severity: 'success' })
       setRevealed(false); setCopied(false)
       setTokenName(name)
       refreshTokens()
-    } catch (e) { setTokenError(e instanceof Error ? e.message : 'failed to create token') }
+    } catch (e) { setTokenError(e instanceof Error ? e.message : 'failed to create token'); notify({ message: 'Token could not be created', severity: 'error' }) }
     finally { setGenerating(false) }
   }
 
@@ -1520,8 +1592,8 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
   const revokeToken = async (name: string) => {
     setConfirmRevoke(null)
     setTokenError('')
-    try { await api(`/api/v1/tokens/${encodeURIComponent(name)}`, { method: 'DELETE' }); refreshTokens() }
-    catch (e) { setTokenError(e instanceof Error ? e.message : 'failed to revoke token') }
+    try { await api(`/api/v1/tokens/${encodeURIComponent(name)}`, { method: 'DELETE' }); refreshTokens(); notify({ message: 'Token revoked', severity: 'success' }) }
+    catch (e) { setTokenError(e instanceof Error ? e.message : 'failed to revoke token'); notify({ message: 'Token could not be revoked', severity: 'error' }) }
   }
 
   const beginTokenEdit = (row: TokenSummary) => {
@@ -1552,8 +1624,10 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
       setTokenRows(prev => prev?.map(row => row.name === updated.name ? updated : row) ?? prev)
        closeTokenEditor()
       setEditSuccess(`${updated.name} updated just now.`)
+      notify({ message: 'Token updated', severity: 'success' })
     } catch (error) {
       setEditError(error instanceof Error ? error.message : 'failed to update token')
+      notify({ message: 'Token update failed', severity: 'error' })
     } finally { setEditing(false) }
   }
 
@@ -1572,17 +1646,20 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
     try {
       await api('/api/v1/marks/reset', { method: 'POST' })
       setMemoryState({ counts: { pins: 0, feedback: 0 }, nearest_expiry: null, marks: [] })
+      notify({ message: 'Memory state cleared', severity: 'success' })
     } catch (error) {
       setMemoryStateError(error instanceof Error ? error.message : 'failed to clear memory state')
+      notify({ message: 'Memory state could not be cleared', severity: 'error' })
     } finally { setClearingMemoryState(false) }
   }
 
-  const resolveProposal = async (action: 'approve' | 'reject', proposal: WriteProposal): Promise<boolean> => {
+  const resolveProposal = async (action: 'approve' | 'reject', proposal: WriteProposal, quietToast = false): Promise<boolean> => {
     setBusy({ id: proposal.id, action })
     setActionErrors(prev => { const next = { ...prev }; delete next[proposal.id]; return next })
     try {
       const resolved = await api<WriteProposal>(`/api/v1/writes/${proposal.id}/${action}`, { method: 'POST' })
-      setLiveMessage(action === 'approve' ? `${proposal.path} approved and written to the vault.` : `${proposal.path} rejected. The vault was not modified.`)
+      setLiveMessage(action === 'approve' ? `${proposal.path} approved and written to the vault.` : `${proposal.path} denied. The vault was not modified.`)
+      notify({ message: action === 'approve' ? 'Proposal approved' : 'Proposal denied', severity: 'success' })
       /* Trust the POST response: move the proposal into the audit immediately so
          a failed (stale) refresh can never re-expose it as actionable. */
       resolvedWrites.current.set(resolved.id, resolved)
@@ -1592,36 +1669,42 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
       return true
     } catch (e) {
       const message = e instanceof Error ? e.message : 'the action failed'
+      setSelectedWriteId(proposal.id)
       setActionErrors(prev => ({ ...prev, [proposal.id]: message }))
-      setLiveMessage(`${proposal.path}: ${action === 'approve' ? 'approval' : 'rejection'} failed.`)
+      setLiveMessage(`${proposal.path}: ${action === 'approve' ? 'approval' : 'denial'} failed.`)
+      if (!quietToast) notify({ message: action === 'approve' ? 'Proposal approval failed' : 'Proposal denial failed', severity: 'error' })
       return false
     } finally {
       setBusy(prev => (prev && prev.id === proposal.id ? null : prev))
     }
   }
 
-  /* Approve-all: fan out sequentially over the currently pending snapshot,
-     reusing the per-proposal route and semantics; per-card alerts carry the
-     failure reasons and the summary names any path that did not apply. */
-  const [bulkApproving, setBulkApproving] = useState(false)
+  /* Bulk decisions reuse each proposal's endpoint and failure handling. */
+  const [bulkAction, setBulkAction] = useState<'approve' | 'reject' | null>(null)
+  const [confirmDenyAll, setConfirmDenyAll] = useState(false)
   const [bulkStatus, setBulkStatus] = useState('')
-  const approveAll = async () => {
+  const resolveAll = async (action: 'approve' | 'reject') => {
     const targets = pending
-    if (targets.length === 0 || busy !== null || bulkApproving) return
-    setBulkApproving(true)
-    setBulkStatus(`Approving ${targets.length} proposal${targets.length === 1 ? '' : 's'}…`)
-    let approved = 0
+    if (targets.length === 0 || busy !== null || bulkAction !== null) return
+    setBulkAction(action)
+    setBulkStatus(`${action === 'approve' ? 'Approving' : 'Denying'} ${targets.length} request${targets.length === 1 ? '' : 's'}…`)
+    let resolvedCount = 0
     const failedPaths: string[] = []
     for (const w of targets) {
-      if (await resolveProposal('approve', w)) approved += 1
+      if (await resolveProposal(action, w, true)) resolvedCount += 1
       else failedPaths.push(w.path)
     }
+    const verb = action === 'approve' ? 'approved' : 'denied'
     const summary = failedPaths.length === 0
-      ? `${approved} of ${targets.length} approved`
-      : `${approved} of ${targets.length} approved — ${failedPaths.join(', ')} failed`
+      ? `${resolvedCount} of ${targets.length} ${verb}`
+      : `${resolvedCount} of ${targets.length} ${verb} — ${failedPaths.join(', ')} failed`
     setBulkStatus(summary)
     setLiveMessage(summary)
-    setBulkApproving(false)
+    notify({
+      message: failedPaths.length ? `Bulk ${action === 'approve' ? 'approval' : 'denial'} finished with failures` : `All proposals ${verb}`,
+      severity: failedPaths.length ? 'error' : 'success',
+    })
+    setBulkAction(null)
   }
 
   const proposeFolder = async () => {
@@ -1635,9 +1718,11 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
         body: JSON.stringify({ path, content: '', operation: 'mkdir' }),
       })
       setNewFolderPath('')
+      notify({ message: 'Folder proposal submitted', severity: 'success' })
       await loadWrites(true)
     } catch (error) {
       setFolderCreateError(error instanceof Error ? error.message : 'failed to create folder proposal')
+      notify({ message: 'Folder proposal failed', severity: 'error' })
     } finally { setCreatingFolder(false) }
   }
 
@@ -1652,43 +1737,52 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
   const auditLabels: Record<string, string> = { token_created: 'Token created', token_updated: 'Token updated', token_revoked: 'Token revoked', 'vault.mutation.requested': 'Write requested', 'vault.mutation.applied': 'Write applied', 'vault.mutation.rejected': 'Write rejected', 'vault.mutation.failed': 'Write failed' }
   const audit = (activity ?? []).filter(e => Object.prototype.hasOwnProperty.call(auditLabels, e.event_type)).sort ( (a, b) => b.created_at.localeCompare(a.created_at))
 
-  if (history && !approvals) return <section aria-label="Activity history">
-    <Button onClick={onBackToSettings}>Back to Settings</Button>
-    {activityError && <Alert severity="error" action={<Button onClick={() => void loadActivity()}>Retry</Button>}>Activity unavailable — {activityError}</Alert>}
+  if (history && !approvals) return <section className="activity-history-screen" aria-label="Activity history">
+    <Box className="history-masthead">
+      <Typography variant="overline">CAPTAIN’S LOG / EVENT REGISTER</Typography>
+      <Typography component="h2">Recorded changes</Typography>
+      <Typography variant="body1" color="text.secondary">A dated log of changes to tokens and the vault.</Typography>
+    </Box>
+    {activityError && <Alert severity="error" action={<AppButton aria-label="Retry activity" onClick={() => void loadActivity()}>Retry</AppButton>}>Activity unavailable — {activityError}</Alert>}
     {!activityError && activity === null && <Typography role="status">Loading activity…</Typography>}
     {activity !== null && audit.length === 0 && <Typography>No activity yet.</Typography>}
-    {audit.map((event, index) => <Box key={event.id}>
-      {(index === 0 || new Date(event.created_at).toDateString() !== new Date(audit[index - 1].created_at).toDateString()) && <Typography component="h2" variant="h3" sx={{ mt: 2 }}>{formatCreated(event.created_at) || 'Date unavailable'}</Typography>}
+    <Stack className="activity-history-list" component="ol" aria-label="Dated activity" spacing={1.5} sx={{ listStyle: 'none', p: 0 }}>{audit.map((event, index) => <Box component="li" className="history-entry" key={event.id}>
+      {(index === 0 || new Date(event.created_at).toDateString() !== new Date(audit[index - 1].created_at).toDateString()) && <Typography component="h3" variant="h3" sx={{ mt: 2 }}>{formatCreated(event.created_at) || 'Date unavailable'}</Typography>}
       <AuditEventRow event={event} eventLabel={auditLabels[event.event_type]} />
-    </Box>)}
+    </Box>)}</Stack>
   </section>
 
   return (
-    <Box component="section" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-      <Box sx={{ mb: 1 }}>
-         {!approvals && <Typography variant="body1" color="text.secondary">Configure vault access, trusted tokens, and the read-only audit trail.</Typography>}
-      </Box>
-      {!approvals && settingsError && <Alert severity="error" role="alert" action={<Button color="inherit" size="small" aria-label="Retry settings" onClick={() => void loadSettings()} disabled={settingsLoading}>Retry</Button>}>{settingsError}</Alert>}
-      {!approvals && settingsLoading && <Typography role="status" variant="body2">Loading settings…</Typography>}
-      {!approvals && <Box component="form" onSubmit={event => { event.preventDefault(); proposeFolder() }} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, flexWrap: 'wrap', p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'background.default' }}>
-        <TextField size="small" label="New folder path" value={newFolderPath} onChange={event => setNewFolderPath(event.target.value)} placeholder="AI/Inbox" inputProps={{ spellCheck: false }} sx={{ flex: '1 1 220px' }} />
-        <Button type="submit" variant="contained" size="small" disabled={creatingFolder} aria-busy={creatingFolder}>{creatingFolder ? 'Creating…' : 'Create folder'}</Button>
-        {folderCreateError && <Alert severity="error" role="alert" sx={{ flexBasis: '100%', py: 0 }}>{folderCreateError}</Alert>}
+    <Box component="section" className={!approvals ? 'settings-section-shell' : undefined} sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      {!approvals && <Box className="settings-lede"><Typography variant="overline" className="settings-harbor-label">Port instruments</Typography><Typography variant="h2" component="h2">{({ access: 'Access & safety', memory: 'Memory state', health: 'Service health' } as Record<string, string>)[settingsSection]}</Typography></Box>}
+      {approvals && <Box className="approvals-intro" sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
+        <Box><Typography variant="h2">Pending requests</Typography><Typography variant="body2" color="text.secondary">{writesError ? 'Requests unavailable' : writes === null ? 'Loading requests…' : `${pending.length} need review`}</Typography></Box>
+        {writes !== null && !writesError && pending.length > 0 && <Box className="approval-bulk-actions" role="group" aria-label="Bulk proposal actions">
+          <AppButton className="write-bulk-approve" disabled={busy !== null || bulkAction !== null || confirmDenyAll} aria-busy={bulkAction === 'approve'} onClick={() => void resolveAll('approve')} color="success">{bulkAction === 'approve' ? 'Approving…' : `Approve all (${pending.length})`}</AppButton>
+          <AppButton className="write-bulk-deny" disabled={busy !== null || bulkAction !== null || confirmDenyAll} aria-busy={bulkAction === 'reject'} onClick={() => { setBulkStatus(''); setConfirmDenyAll(true) }} color="error">{bulkAction === 'reject' ? 'Denying…' : `Deny all (${pending.length})`}</AppButton>
+        </Box>}
       </Box>}
-      <div className="settings-workspace-layout" data-layout={approvals ? 'approvals-full' : 'quiet-split'}>
-      {!approvals && <section className="tokens-section" aria-labelledby="tokens-heading">
-         <div className="tokens-layout" data-layout="single-column">
+      {!approvals && settingsError && <Alert severity="error" role="alert" action={<AppButton color="inherit" size="small" aria-label="Retry settings" onClick={() => void loadSettings()} disabled={settingsLoading}>Retry</AppButton>}>{settingsError}</Alert>}
+      {!approvals && settingsLoading && <Typography role="status" variant="body2">Loading settings…</Typography>}
+      {!approvals && <ToggleButtonGroup className="settings-section-index" value={settingsSection} exclusive aria-label="Settings sections" onChange={(_, value) => value && setSettingsSection(value)}>{[['access', 'Access'], ['memory', 'Memory'], ['health', 'Health']].map(([value, label]) => <ToggleButton id={`settings-section-${value}`} key={value} value={value} aria-pressed={settingsSection === value}>{label}</ToggleButton>)}</ToggleButtonGroup>}
+      <Grid container spacing={2} className={`settings-workspace-layout ${approvals ? 'approvals-workspace' : 'settings-workspace'}`} data-layout={approvals ? 'approvals-full' : 'focused-sections'}>
+        {!approvals && <Grid component="section" size={{ xs: 12 }} role="tabpanel" id="access-settings-panel" className="access-settings-panel tokens-section" aria-labelledby="settings-section-access" hidden={settingsSection !== 'access'} aria-hidden={settingsSection !== 'access'}>
+           <Grid container spacing={2} className="tokens-layout" data-layout="single-column">
+             <Grid size={{ xs: 12 }}><Stack className="tokens-primary-column" spacing={2}>
+            <Card component="form" className="folder-proposal-controls" variant="outlined" aria-label="Propose a vault folder" onSubmit={event => { event.preventDefault(); proposeFolder() }} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, flexWrap: 'wrap', p: 1.5 }}>
+              <AppTextField label="New folder path" value={newFolderPath} onChange={event => setNewFolderPath(event.target.value)} placeholder="AI/Inbox" inputProps={{ spellCheck: false }} sx={{ flex: '1 1 220px' }} />
+              <Box className="utility-action-bar" role="toolbar" aria-label="Folder proposal actions"><AppButton type="submit" variant="contained" aria-label={creatingFolder ? 'Creating folder proposal' : 'Create folder proposal'} disabled={creatingFolder} aria-busy={creatingFolder}>{creatingFolder ? 'Creating…' : 'Create folder'}</AppButton></Box>
+              {folderCreateError && <Alert severity="error" role="alert" sx={{ flexBasis: '100%', py: 0 }}>{folderCreateError}</Alert>}
+            </Card>
             <Paper elevation={0} className="token-zone token-existing" sx={{ p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider' }} aria-labelledby="tokens-heading">
              <Box className="tokens-intro" sx={{ mb: 3, display: 'flex', alignItems: 'flex-start', gap: 2 }}>
                <Box sx={{ minWidth: 0, flex: 1 }}>
-                 <Typography variant="overline" color="text.secondary">TRUSTED CONNECTIONS</Typography>
-                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                    <Typography variant="h2" id="tokens-heading">Tokens</Typography>
-                   {!adminDenied && <IconButton size="small" color="primary" aria-label="Generate token" title="Generate token" onClick={openTokenCreator} sx={{ minWidth: 44, minHeight: 44 }}><span aria-hidden="true">＋</span></IconButton>}
+                    {!adminDenied && <Box className="utility-action-bar" role="toolbar" aria-label="Token actions"><AppIconButton label="Generate token" icon={<Add />} onClick={openTokenCreator} color="primary" /></Box>}
                    {tokenRows !== null && <Chip size="small" label={tokenRows.length} />}
                   </Box>
-                  <Typography variant="body2" color="text.secondary">The Web UI uses its own authenticated session. Tokens for trusted REST and MCP clients carry their own folder permissions.</Typography>
-                  <Typography variant="body2" color="text.secondary">A principal identifies an agent; private-memory access also depends on server configuration and folder ACLs.</Typography>
+                   <Typography variant="body2" color="text.secondary">The Web UI uses its own authenticated session. REST and MCP tokens carry their own folder permissions. Private-memory access also depends on server configuration and folder ACLs.</Typography>
                   {adminDenied && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>This local session cannot manage external tokens — ask an admin to generate or revoke them.</Typography>}
                </Box>
              </Box>
@@ -1696,38 +1790,32 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
             {tokenRows !== null && <Box component="ul" sx={{ listStyle: 'none', p: 0, m: 0, mt: 2, display: 'grid', gap: 1 }}>
                {tokenRows.length === 0 && <Box component="li" sx={{ listStyle: 'none' }}><Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>No tokens yet — generate the first one above.</Typography></Box>}
               {tokenRows.map(row => (
-                <Box component="li" key={row.name} sx={{ display: 'flex', alignItems: 'center', gap: 2, p: 1.5, border: 1, borderColor: editingToken === row.name ? 'primary.main' : 'divider', borderRadius: 1.5, flexWrap: 'wrap' }}>
+                 <Box component="li" key={row.name} sx={{ display: 'flex', alignItems: 'center', gap: 2, p: 1.5, border: 1, borderColor: editingToken === row.name ? 'primary.main' : 'divider', borderRadius: 1.5, flexWrap: 'wrap' }}>
                   <Box sx={{ minWidth: 0, flexGrow: 1 }}>
                     <Typography component="div" variant="body2" sx={{ fontWeight: 600 }}>{row.name}{row.admin && <Chip size="small" label="admin" sx={{ ml: 1, height: 18, fontSize: 10 }} />}</Typography>
                     <Typography variant="caption" color="text.secondary">{ruleSummary(row.rules)}{formatCreated(row.created_at) ? ` · created ${formatCreated(row.created_at)}` : ''}</Typography>
-                    <Typography variant="caption" color="text.secondary">{row.agent_principal ? `Principal: ${row.agent_principal}` : 'No principal bound'}</Typography>
+                    <Typography variant="caption" color="text.secondary"> · {row.agent_principal ? `Principal: ${row.agent_principal}` : 'No principal bound'}</Typography>
                   </Box>
-                   {!row.revoked_at && <Button size="small" variant="text" aria-label={`${editingToken === row.name ? 'Close editor for' : 'Edit'} token ${row.name}`} onClick={() => editingToken === row.name ? closeTokenEditor() : beginTokenEdit(row)}>{editingToken === row.name ? 'Close' : 'Edit'}</Button>}
-                  <Button
-                    size="small"
-                    color={confirmRevoke === row.name ? 'error' : undefined}
-                    variant={confirmRevoke === row.name ? 'contained' : 'outlined'}
-                    aria-label={`${confirmRevoke === row.name ? 'Confirm revoke' : 'Revoke'} token ${row.name}`}
-                    className={confirmRevoke === row.name ? 'token-revoke armed' : 'token-revoke'}
-                    onClick={() => (confirmRevoke === row.name ? revokeToken(row.name) : armRevoke(row.name))}
-                  >
-                    {confirmRevoke === row.name ? 'Confirm revoke' : 'Revoke'}
-                  </Button>
+                   <Box className="utility-action-bar" role="toolbar" aria-label={`Actions for token ${row.name}`}>
+                     {!row.revoked_at && <AppButton aria-label={`${editingToken === row.name ? 'Close editor for' : 'Edit'} token ${row.name}`} onClick={() => editingToken === row.name ? closeTokenEditor() : beginTokenEdit(row)}>{editingToken === row.name ? 'Close' : 'Edit'}</AppButton>}
+                      <AppButton aria-label={`${confirmRevoke === row.name ? 'Confirm revoke' : 'Revoke'} token ${row.name}`} variant={confirmRevoke === row.name ? 'contained' : 'outlined'} color={confirmRevoke === row.name ? 'error' : 'primary'} className={confirmRevoke === row.name ? 'token-revoke armed' : 'token-revoke'} onClick={() => (confirmRevoke === row.name ? revokeToken(row.name) : armRevoke(row.name))}>{confirmRevoke === row.name ? 'Confirm revoke' : 'Revoke'}</AppButton>
+                   </Box>
                 </Box>
               ))}
             </Box>}
             {editSuccess && <Alert severity="success" role="status" sx={{ mt: 2 }}>{editSuccess}</Alert>}
           </Paper>
-       </div>
-       <Paper elevation={0} className="memory-state-surface" sx={{ mt: 2, p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider', bgcolor: 'background.default' }} aria-labelledby="memory-state-heading">
+            </Stack></Grid>
+          </Grid>
+        </Grid>}
+        {!approvals && <Grid component="section" size={{ xs: 12 }} role="tabpanel" id="memory-settings-panel" className="memory-settings-panel" aria-labelledby="settings-section-memory" hidden={settingsSection !== 'memory'} aria-hidden={settingsSection !== 'memory'}>
+          <Paper elevation={0} className="memory-state-surface" sx={{ mt: 2, p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider', bgcolor: 'background.default' }} aria-labelledby="memory-state-heading">
          <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
-           <Typography variant="h3" id="memory-state-heading">Memory state</Typography>
-           <Button size="small" variant="outlined" onClick={() => setConfirmClearMemoryState(true)} disabled={clearingMemoryState} aria-busy={clearingMemoryState} sx={{ ml: 'auto', minHeight: 44 }}>
-             {clearingMemoryState ? 'Clearing…' : 'Clear memory state'}
-           </Button>
-         </Box>
+            <Typography variant="h3" id="memory-state-heading">Recall state</Typography>
+             <Box className="utility-action-bar" role="toolbar" aria-label="Memory state actions" sx={{ ml: 'auto' }}><AppButton color="error" onClick={() => setConfirmClearMemoryState(true)} disabled={clearingMemoryState} aria-busy={clearingMemoryState}>{clearingMemoryState ? 'Clearing memory state' : 'Clear memory state'}</AppButton></Box>
+          </Box>
          {memoryStateError
-           ? <Box sx={{ mt: 1.5, display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}><Typography role="alert" variant="body2" color="text.secondary">Memory state unavailable — try again later.</Typography><Button size="small" variant="text" onClick={loadMemoryState} sx={{ minHeight: 44 }}>Retry</Button></Box>
+            ? <Box sx={{ mt: 1.5, display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}><Typography role="alert" variant="body2" color="text.secondary">Memory state unavailable — try again later.</Typography><AppButton size="small" variant="text" aria-label="Retry memory state" onClick={loadMemoryState}>Retry</AppButton></Box>
            : memoryState === null
              ? <Typography role="status" variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>Loading memory state…</Typography>
              : <Box sx={{ mt: 1.5, display: 'grid', gap: 1 }}>
@@ -1738,11 +1826,13 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
                    <Typography variant="body2" color="text.secondary">Nearest expiry: {memoryState.nearest_expiry ? (formatCreated(memoryState.nearest_expiry) || memoryState.nearest_expiry) : 'none'}</Typography>
                  </Box>
                </Box>}
-        </Paper>
-        <Box className="trust-summary" sx={{ mt: 2, p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider', borderRadius: 2, bgcolor: 'background.default' }} aria-labelledby="trust-summary-heading">
+         </Paper>
+        </Grid>}
+        {!approvals && <Grid component="section" size={{ xs: 12 }} role="tabpanel" id="health-settings-panel" className="health-settings-panel" aria-labelledby="settings-section-health" hidden={settingsSection !== 'health'} aria-hidden={settingsSection !== 'health'}>
+           <Card component="section" variant="outlined" className="trust-summary" sx={{ p: { xs: 2, md: 2.5 } }} aria-labelledby="trust-summary-heading">
           <Typography variant="h3" id="trust-summary-heading">Trust summary</Typography>
-           {trustStatusError
-             ? <Alert severity="error" role="alert" sx={{ mt: 1 }} action={<Button color="inherit" size="small" aria-label="Retry trust status" onClick={() => void loadTrustStatus()}>Retry</Button>}>Trust status unavailable — {trustStatusError}</Alert>
+            {trustStatusError
+              ? <Alert severity="error" role="alert" sx={{ mt: 1 }} action={<AppButton color="inherit" size="small" aria-label="Retry trust status" onClick={() => void loadTrustStatus()}>Retry</AppButton>}>Trust status unavailable — {trustStatusError}</Alert>
              : !trustStatus
             ? <Typography role="status" variant="body2" color="text.secondary" sx={{ mt: 1 }}>Loading trust status…</Typography>
             : <Box component="dl" sx={{ mt: 1.5, mb: 0, display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1.5, '& dt': { color: 'text.secondary', fontSize: 12 }, '& dd': { m: 0, fontWeight: 600, overflowWrap: 'anywhere' } }}>
@@ -1753,47 +1843,25 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
                 <Box><Typography component="dt">Broken links</Typography><Typography component="dd">{typeof trustStatus.broken_links === 'number' ? trustStatus.broken_links : 'unavailable'}</Typography></Box>
                 <Box><Typography component="dt">Ambiguous links</Typography><Typography component="dd">{typeof trustStatus.ambiguous_links === 'number' ? trustStatus.ambiguous_links : 'unavailable'}</Typography></Box>
               </Box>}
-        </Box>
-       <Dialog open={confirmClearMemoryState} onClose={() => setConfirmClearMemoryState(false)} aria-labelledby="clear-memory-state-title">
-         <DialogTitle id="clear-memory-state-title">Clear memory state?</DialogTitle>
-         <DialogContent><Typography>Remove your active pins and feedback marks from recall state?</Typography></DialogContent>
-         <DialogActions>
-           <Button onClick={() => setConfirmClearMemoryState(false)}>Cancel</Button>
-           <Button color="error" variant="contained" onClick={clearMemoryState} disabled={clearingMemoryState}>Clear memory state</Button>
-         </DialogActions>
-       </Dialog>
+         </Card>
+        </Grid>}
+        <UtilityDialog open={confirmClearMemoryState} onClose={() => setConfirmClearMemoryState(false)} titleId="clear-memory-state-title" title="Clear memory state?" actions={<Box className="utility-action-bar" role="toolbar" aria-label="Confirm memory state removal"><AppButton onClick={() => setConfirmClearMemoryState(false)}>Cancel</AppButton><AppButton color="error" variant="contained" onClick={clearMemoryState} disabled={clearingMemoryState} aria-busy={clearingMemoryState}>Clear memory state</AppButton></Box>}>
+          <Typography>Remove your active pins and feedback marks from recall state?</Typography>
+        </UtilityDialog>
         <TokenEditor open={tokenEditor !== null} mode={tokenEditor ?? 'create'} tokenName={tokenEditor === 'edit' ? (editingToken ?? '') : tokenName} principal={principal} principalBound={principalBound} onPrincipalChange={setPrincipal} rules={editorRules} folders={discoveredFolders} admin={tokenEditor === 'edit' ? editAdmin : tokenAdmin} approveOwn={tokenEditor === 'edit' ? editApproveOwn : approveOwnProposals} busy={tokenEditor === 'edit' ? editing : generating} error={tokenEditor === 'edit' ? editError : tokenError} created={justCreated} revealed={revealed} copied={copied} onClose={closeTokenEditor} onNameChange={setTokenName} onRulesChange={setEditorRules} onAdminChange={value => tokenEditor === 'edit' ? setEditAdmin(value) : setTokenAdmin(value)} onApproveOwnChange={value => tokenEditor === 'edit' ? setEditApproveOwn(value) : setApproveOwnProposals(value)} onSubmit={tokenEditor === 'edit' ? saveTokenEdit : generateToken} onReveal={() => setRevealed(value => !value)} onCopy={copyToken} />
-      </section>}
-       {approvals && <section className="writes-section" aria-label="Pending changes">
-        <div className="writes-layout">
-          <Paper elevation={0} className="writes-panel write-proposals-region" sx={{ p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider', display: 'grid', gap: 2 }}>
-            {writesStale && writes !== null && (
+            {approvals && <Grid component="section" size={{ xs: 12 }} className="writes-section" aria-label="Pending requests">
+              <Box className="writes-panel write-proposals-region" component="div" sx={{ display: 'grid', gap: 2, minWidth: 0 }}>
+             {writesStale && writes !== null && (
               <Box className="writes-stale" role="status" title={writesStale} sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', p: 1.5, border: 1, borderColor: 'warning.main', bgcolor: 'warning.light', borderRadius: 1.5 }}>
                 <Typography variant="body2">live update failed — the list may be out of date</Typography>
-                <Button size="small" onClick={() => loadWrites(true)}>retry</Button>
+                  <AppButton size="small" aria-label="Retry pending changes" onClick={() => loadWrites(true)}>retry</AppButton>
               </Box>
             )}
-            <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: 2, flexWrap: 'wrap' }}>
-               {pending.length > 0 && (
-                <Button
-                  className="write-bulk-approve"
-                  size="small"
-                  color="success"
-                  variant="outlined"
-                  disabled={busy !== null || bulkApproving}
-                  aria-busy={bulkApproving}
-                  onClick={approveAll}
-                  sx={{ ml: 'auto' }}
-                >
-                  {bulkApproving ? 'Approving…' : `Approve all (${pending.length})`}
-                </Button>
-              )}
-            </Box>
             {bulkStatus && <Typography className="writes-bulk-status" component="p" role="status" variant="body2" color="text.secondary">{bulkStatus}</Typography>}
             {writesError && (
               <Box className="writes-error" role="alert" sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', p: 1.5, border: 1, borderColor: 'error.main', bgcolor: 'error.light', borderRadius: 1.5 }}>
                 <Typography variant="body2">{writesError}</Typography>
-                <Button size="small" onClick={() => loadWrites()}>retry</Button>
+                <AppButton size="small" aria-label="Retry pending changes" onClick={() => loadWrites()}>retry</AppButton>
               </Box>
             )}
             {!writesError && writes === null && (
@@ -1801,60 +1869,64 @@ export function Settings({ approvals = false, history = false, onViewHistory, on
                 <CircularProgress size={16} /><Typography variant="body2">loading proposals…</Typography>
               </Box>
             )}
-            {!writesError && writes !== null && pending.length === 0 && (
-              <Typography variant="body2" color="text.secondary">All caught up. Nothing needs review.</Typography>
-            )}
-            {pending.map(w => {
-              return (
-              <Box component="article" key={w.id} className="write-card" aria-label={`write proposal for ${w.path}`} sx={{ p: 2, border: 1, borderColor: 'divider', borderRadius: 2, bgcolor: 'background.default', display: 'grid', gap: 1.5 }}>
-                <Box component="header" className="write-card-head" sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-                  <Box component="code" className="write-path" sx={{ fontFamily: '"IBM Plex Mono", monospace', fontSize: 12 }}>{w.path}</Box>
-                  <Box component="span" className="write-ops" sx={{ ml: 'auto', display: 'flex', gap: 1 }}>
-                    <Chip size="small" label={label(w.operation)} sx={{ height: 20, fontSize: 10 }} />
-                    <Chip size="small" variant="outlined" label={label(w.rule_access)} sx={{ height: 20, fontSize: 10 }} />
-                  </Box>
-                </Box>
-                <Box component="section" className="write-diff" aria-label={`Proposal diff for ${w.path}`} sx={{ display: 'grid', gap: 0.75 }}>
-                  <Typography variant="caption" color="text.secondary">Server-provided diff</Typography>
-                  <Box component="pre" sx={{ m: 0, p: 1.25, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'background.paper', fontFamily: '"IBM Plex Mono", monospace', fontSize: 12, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{w.diff || 'Diff unavailable for this proposal.'}</Box>
-                  <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
-                    {w.base_status && <Typography variant="caption" color="text.secondary">Base status: {w.base_status}</Typography>}
-                    {w.base_hash && <Typography component="code" variant="caption" color="text.secondary">Base hash: {w.base_hash}</Typography>}
-                  </Box>
-                </Box>
-                <Box component="footer" className="write-card-foot" sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-                  <Box component="time" dateTime={w.requested_at} title={w.requested_at} sx={{ color: 'text.secondary', fontSize: 11, fontFamily: '"IBM Plex Mono", monospace' }}>{timeAgo(w.requested_at)} · {w.operation === 'mkdir' ? 'folder' : 'proposal'}</Box>
-                  <Box className="write-actions" sx={{ ml: 'auto', display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                    {actionErrors[w.id] ? <span className="write-action-error" role="alert" style={{ color: 'var(--mui-error-main)', fontSize: 12 }}>{actionErrors[w.id]}</span> : null}
-                    <Button className="write-btn" size="small" color="success" variant="contained" disabled={busy !== null} aria-label={`Approve ${w.path}`} onClick={() => resolveProposal('approve', w)}>
-                      {busy?.id === w.id && busy.action === 'approve' ? 'approving…' : 'approve'}
-                    </Button>
-                    <Button className="write-btn" size="small" color="error" variant="outlined" disabled={busy !== null} aria-label={`Reject ${w.path}`} onClick={() => resolveProposal('reject', w)}>
-                      {busy?.id === w.id && busy.action === 'reject' ? 'rejecting…' : 'reject'}
-                    </Button>
-                  </Box>
-                </Box>
+            {confirmDenyAll && pending.length > 0 && <Paper className="bulk-deny-confirmation" role="group" aria-label="Confirm bulk denial">
+              <Typography variant="body2">Deny all {pending.length} pending requests? The vault will not be modified.</Typography>
+              <Box className="bulk-deny-confirmation-actions">
+                <AppButton disabled={bulkAction !== null} onClick={() => setConfirmDenyAll(false)}>Cancel</AppButton>
+                <AppButton color="error" variant="contained" disabled={bulkAction !== null} onClick={() => { setConfirmDenyAll(false); void resolveAll('reject') }}>Confirm deny all</AppButton>
               </Box>
+            </Paper>}
+            {!writesError && writes !== null && pending.length === 0 && (
+              <Typography className="queue-empty" variant="body2" color="text.secondary">All caught up. Nothing needs review.</Typography>
+            )}
+            {pending.length > 0 && (() => {
+              const selected = pending.find(proposal => proposal.id === selectedWriteId) ?? pending[0]
+              return <Box className="proposal-review-layout" sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(205px, .34fr) minmax(0, .66fr)' }, gap: 2, alignItems: 'start' }}>
+              <Paper variant="outlined" component="nav" aria-label="Pending proposal queue" sx={{ p: .75, display: 'grid', gridTemplateColumns: '1fr', gap: .5, maxHeight: { md: '60vh' }, overflowY: 'auto' }}>
+          {pending.map(proposal => <ListItemButton key={proposal.id} selected={proposal.id === selected.id} aria-current={proposal.id === selected.id ? 'true' : undefined} onClick={() => setSelectedWriteId(proposal.id)} sx={{ minHeight: 56, alignItems: 'flex-start', borderRadius: 1 }}>
+            <ListItemText primary={proposal.path} secondary={`${label(proposal.operation)} · ${timeAgo(proposal.requested_at)}`} primaryTypographyProps={{ sx: { fontFamily: '"IBM Plex Mono", monospace', fontSize: 12, overflowWrap: 'anywhere' } }} />
+          </ListItemButton>)}
+              </Paper>
+              <Box>
+              {[selected].map(w => {
+              return (
+                <Card component="article" key={w.id} variant="outlined" className="write-card" aria-label={`write proposal for ${w.path}`}>
+                <CardContent sx={{ display: 'grid', gap: 1.5, p: 2, '&:last-child': { pb: 2 } }}>
+                <Box component="header" className="write-card-head" sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
+                  <Box sx={{ minWidth: 0, flex: 1 }}>
+                    <Box component="code" className="write-path" sx={{ fontFamily: '"IBM Plex Mono", monospace', fontSize: 12 }}>{w.path}</Box>
+                    <Typography variant="body2" color="text.secondary">{label(w.operation)} · requested {timeAgo(w.requested_at)}</Typography>
+                  </Box>
+                </Box>
+                <Box component="section" className="write-diff" aria-label={`Proposal diff for ${w.path}`} sx={{ display: 'grid', gap: 0.75, order: { xs: 3, md: 2 } }}>
+                  <Typography variant="caption" color="text.secondary">Requested change</Typography>
+                  <Box component="pre" sx={{ m: 0, p: 1.25, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'background.paper', fontFamily: '"IBM Plex Mono", monospace', fontSize: 12, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{w.diff || 'Diff unavailable for this proposal.'}</Box>
+                  {(w.rule_access || w.base_status || w.base_hash) && <details className="proposal-metadata">
+                    <summary>Request details</summary>
+                    <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
+                      {w.rule_access && <Typography variant="caption" color="text.secondary">Access: {label(w.rule_access)}</Typography>}
+                      {w.base_status && <Typography variant="caption" color="text.secondary">Base status: {w.base_status}</Typography>}
+                      {w.base_hash && <Typography component="code" variant="caption" color="text.secondary">Base hash: {w.base_hash}</Typography>}
+                    </Box>
+                  </details>}
+                </Box>
+                <Box component="footer" className="write-card-foot" sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap', order: { xs: 2, md: 3 } }}>
+                  <Box className="write-actions utility-action-bar" role="toolbar" aria-label={`Proposal actions for ${w.path}`} sx={{ ml: 'auto', display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                    {actionErrors[w.id] ? <span className="write-action-error" role="alert" style={{ color: 'var(--mui-error-main)', fontSize: 12 }}>{actionErrors[w.id]}</span> : null}
+                    <AppButton className="write-btn" variant="contained" color="success" aria-label={`Approve ${w.path}`} disabled={busy !== null || bulkAction !== null || confirmDenyAll} onClick={() => resolveProposal('approve', w)}>{busy?.id === w.id && busy.action === 'approve' ? 'Approving…' : 'Approve'}</AppButton>
+                    <AppButton className="write-btn" variant="outlined" color="error" aria-label={`Deny ${w.path}`} disabled={busy !== null || bulkAction !== null || confirmDenyAll} onClick={() => resolveProposal('reject', w)}>{busy?.id === w.id && busy.action === 'reject' ? 'Denying…' : 'Deny'}</AppButton>
+                  </Box>
+                </Box>
+                </CardContent>
+                </Card>
               )
-            })}
-          </Paper>
-        </div>
+              })}
+              </Box></Box>
+            })()}
+            </Box>
         <span className="sr-only" role="status" aria-live="polite">{liveMessage}</span>
-      </section>}
-       {!approvals && <section className="audit-region" aria-labelledby="audit-heading">
-        <Box sx={{ mb: 2 }}>
-          <Typography variant="overline" color="text.secondary">AUDIT</Typography>
-           <Typography variant="h2" id="audit-heading">Recent activity</Typography>
-        </Box>
-        {activityError && <Alert severity="error" action={<Button onClick={() => void loadActivity()}>Retry</Button>}>Activity unavailable — {activityError}</Alert>}
-        {!activityError && activity === null && <Typography role="status">Loading activity…</Typography>}
-        {activity !== null && audit.length === 0 && <Typography variant="body2">No activity yet.</Typography>}
-        {audit.length > 0 && <>
-          <Button onClick={onViewHistory}>View all activity</Button>
-          <Box>{audit.slice(0, 4).map(event => <AuditEventRow key={event.id} event={event} eventLabel={auditLabels[event.event_type]} />)}</Box>
-        </>}
-       </section>}
-       </div>
+       </Grid>}
+      </Grid>
     </Box>
   )
 }

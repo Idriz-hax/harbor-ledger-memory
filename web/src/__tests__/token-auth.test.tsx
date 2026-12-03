@@ -88,7 +88,7 @@ describe('Settings · API tokens', () => {
     await waitFor(() => expect(JSON.parse(calls.find(c => c.method === 'POST' && c.url === '/api/v1/tokens')!.body!).agent_principal).toBe('agent-two'))
   })
 
-  it('shows safe activity preview and grouped history without query payloads', async () => {
+  it('shows grouped activity history without query payloads', async () => {
     mockApi({ 'GET /api/v1/activity': { body: { events: [
       { id: 1, event_type: 'token_created', created_at: '2026-11-18T12:00:00Z', payload: { actor: { source: 'token', name: 'owner-token', agent_principal: 'owner-agent' }, target: { name: 'agent', agent_principal: 'alpha' }, secret: 'never-show' } },
       { id: 2, event_type: 'query', created_at: '2026-11-18T13:00:00Z', payload: { query: 'private-query' } },
@@ -96,18 +96,20 @@ describe('Settings · API tokens', () => {
     ] } } })
     vi.stubGlobal('EventSource', MockEventSource)
     render(<App />)
-    await userEvent.setup().click(await screen.findByRole('button', { name: /Settings/ }))
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: /Activity history/ }))
+    expect(screen.getByRole('dialog', { name: /activity history/i })).toBeInTheDocument()
     expect(await screen.findByText(/Token created/)).toBeInTheDocument()
     expect(screen.getByText(/owner-token/)).toBeInTheDocument()
-    expect(screen.queryByText(/never-show|private-query/)).not.toBeInTheDocument()
-    await userEvent.setup().click(screen.getByRole('button', { name: /view all/i }))
-    expect(screen.getByRole('heading', { name: /activity history/i })).toBeInTheDocument()
     expect(screen.getByText(/safe.md/)).toBeInTheDocument()
     expect(screen.getByText(/actor unavailable/i)).toBeInTheDocument()
+    expect(screen.queryByText(/never-show|private-query/)).not.toBeInTheDocument()
   })
   it('shows the compact trust summary from additive status fields', async () => {
     mockApi({ 'GET /api/v1/status': { body: { last_scan_completed_at: '2026-09-25T10:00:00Z', indexed_notes: 12, scan_runs: 4, diagnostics: 3, broken_links: 1, ambiguous_links: 0 } } })
+    const user = userEvent.setup()
     render(<Settings />)
+    await user.click(screen.getByRole('button', { name: 'Health' }))
     expect(await screen.findByRole('heading', { name: 'Trust summary' })).toBeInTheDocument()
     expect(screen.getByText('12')).toBeInTheDocument()
     expect(screen.getByText('3')).toBeInTheDocument()
@@ -122,14 +124,16 @@ describe('Settings · API tokens', () => {
       'POST /api/v1/marks/reset': { body: {} },
     })
     render(<Settings />)
+    await user.click(screen.getByRole('button', { name: 'Memory' }))
 
-    expect(await screen.findByRole('heading', { name: 'Memory state' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Recall state', level: 3 })).toBeInTheDocument()
     expect(screen.getByText('Only explicit pins affect recall.')).toBeInTheDocument()
     expect(screen.getByText(/active pins/)).toHaveTextContent('2')
     expect(screen.getByText(/feedback marks/)).toHaveTextContent('1')
     expect(screen.getByRole('button', { name: 'Clear memory state' })).toBeInTheDocument()
 
     const clear = screen.getByRole('button', { name: 'Clear memory state' })
+    expect(clear).toHaveClass('MuiButton-root')
     expect(getComputedStyle(clear).minHeight).toBe('44px')
     await user.click(clear)
     expect(screen.getByRole('dialog', { name: 'Clear memory state?' })).toBeInTheDocument()
@@ -140,11 +144,15 @@ describe('Settings · API tokens', () => {
 
   it('uses a compact unavailable state when memory state cannot be loaded', async () => {
     const { calls } = mockApi({ 'GET /api/v1/marks/status': { status: 503, body: { detail: 'not ready' } } })
+    const user = userEvent.setup()
     render(<Settings />)
+    await user.click(screen.getByRole('button', { name: 'Memory' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Memory state unavailable')
-    const retry = screen.getByRole('button', { name: 'Retry' })
+    const retry = screen.getByRole('button', { name: 'Retry memory state' })
+    expect(retry).toHaveTextContent('Retry')
+    expect(retry).toHaveClass('MuiButton-root')
     expect(getComputedStyle(retry).minHeight).toBe('44px')
-    await userEvent.setup().click(retry)
+    await user.click(retry)
     expect(calls.filter(call => call.method === 'GET' && call.url === '/api/v1/marks/status')).toHaveLength(2)
   })
 
@@ -157,10 +165,10 @@ describe('Settings · API tokens', () => {
     expect(screen.getByText(/Web UI uses its own authenticated session/i)).toBeInTheDocument()
     const generate = screen.getByRole('button', { name: /^generate token$/i })
     expect(generate).toHaveAttribute('title', 'Generate token')
-    expect(generate.querySelector('span')).toHaveAttribute('aria-hidden', 'true')
+    expect(generate.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
     expect(generate.closest('.tokens-intro')).toBeTruthy()
     expect(generate.closest('.token-existing')).toBeTruthy()
-    expect(generate.previousElementSibling?.tagName).toBe('H2')
+    expect(generate.closest('[role="toolbar"]')?.previousElementSibling?.tagName).toBe('H2')
     expect(document.querySelectorAll('.token-zone')).toHaveLength(1)
     expect(getComputedStyle(generate).minWidth).toBe('44px')
     expect(getComputedStyle(generate).minHeight).toBe('44px')
@@ -250,6 +258,8 @@ describe('Settings · API tokens', () => {
     })
     render(<Settings />)
     await user.click(await screen.findByRole('button', { name: /revoke token opencode/i }))
+    expect(screen.getByRole('button', { name: /confirm revoke token opencode/i })).toHaveClass('MuiButton-root')
+    expect(getComputedStyle(screen.getByRole('button', { name: /confirm revoke token opencode/i })).minHeight).toBe('44px')
     /* Armed: the button asks for confirmation and no DELETE has left the browser. */
     expect(calls.filter(call => call.method === 'DELETE')).toHaveLength(0)
     expect(screen.getByRole('button', { name: /confirm revoke token opencode/i })).toHaveClass('armed')
@@ -296,6 +306,7 @@ describe('Settings · API tokens', () => {
     const dialog = screen.getByRole('dialog', { name: /edit token agent/i })
     expect(within(dialog).getByRole('combobox', { name: 'Permission for vault root' })).toHaveValue('auto-write')
     expect(within(dialog).getByRole('combobox', { name: 'Permission for AI' })).toHaveValue('propose-write')
+    expect(within(dialog).getByRole('button', { name: 'Expand AI' })).toHaveClass('MuiIconButton-root')
     await user.click(within(dialog).getByRole('button', { name: 'Expand AI' }))
     expect(within(dialog).getByRole('combobox', { name: 'Permission for AI/Private' })).toHaveValue('propose-write')
     expect(within(dialog).getByText('inherited from AI')).toBeInTheDocument()
@@ -427,10 +438,10 @@ describe('App shell semantics', () => {
     vi.stubGlobal('fetch', fetchMock)
     render(<App />)
     expect(screen.getByRole('status')).toHaveTextContent(/loading/i)
-    expect(screen.queryByRole('navigation', { name: 'Primary navigation' })).toBeNull()
+    expect(screen.queryByRole('navigation', { name: 'Utility pages' })).toBeNull()
     expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual(['/api/v1/ui-mode'])
     await act(async () => resolveMode({ ok: true, status: 200, json: async () => ({ public_graph_only: false }) } as Response))
-    expect(screen.getByRole('navigation', { name: 'Primary navigation' }).querySelectorAll('li')).toHaveLength(3)
+    expect(screen.getByRole('navigation', { name: 'Utility pages' }).querySelectorAll('li')).toHaveLength(3)
   })
 
   it('keeps protected controls hidden after ui-mode failure until retry confirms a mode', async () => {
@@ -446,13 +457,13 @@ describe('App shell semantics', () => {
     vi.stubGlobal('fetch', fetchMock)
     render(<App />)
     expect(await screen.findByRole('alert')).toHaveTextContent('offline')
-    expect(screen.queryByRole('navigation', { name: 'Primary navigation' })).toBeNull()
+    expect(screen.queryByRole('navigation', { name: 'Utility pages' })).toBeNull()
     expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual(['/api/v1/ui-mode'])
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Retry' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: /Retry/ }))
     expect(screen.getByRole('status')).toHaveTextContent(/loading/i)
     expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual(['/api/v1/ui-mode', '/api/v1/ui-mode'])
     await act(async () => retryMode({ ok: true, status: 200, json: async () => ({ public_graph_only: false }) } as Response))
-    expect(screen.getByRole('navigation', { name: 'Primary navigation' }).querySelectorAll('li')).toHaveLength(3)
+    expect(screen.getByRole('navigation', { name: 'Utility pages' }).querySelectorAll('li')).toHaveLength(3)
   })
 
   it('limits a public graph shell to the anonymous graph view', async () => {
@@ -460,7 +471,7 @@ describe('App shell semantics', () => {
     const { calls } = mockApi({ 'GET /api/v1/ui-mode': { body: { public_graph_only: true } }, ...appResponses() })
     render(<App />)
     expect(await screen.findByRole('heading', { level: 1, name: 'Memory Chart' })).toBeInTheDocument()
-    expect(screen.getByRole('navigation', { name: 'Primary navigation' }).querySelectorAll('li')).toHaveLength(1)
+    expect(screen.queryByRole('navigation', { name: 'Utility pages' })).toBeNull()
     expect(screen.queryByRole('button', { name: /approvals|settings|login/i })).toBeNull()
     await waitFor(() => expect(calls.some(call => call.url.startsWith('/api/v1/graph/view'))).toBe(true))
     expect(calls.map(call => call.url)).toEqual(expect.arrayContaining(['/api/v1/ui-mode']))
@@ -468,13 +479,13 @@ describe('App shell semantics', () => {
     expect(streamUrls()).toEqual([])
   })
 
-  it('uses a page-level h1 and list semantics for primary navigation', async () => {
+  it('uses a page-level h1 and three utility destinations', async () => {
     const user = userEvent.setup()
     vi.stubGlobal('EventSource', MockEventSource)
     mockApi(appResponses())
     render(<App />)
     expect(await screen.findByRole('heading', { level: 1, name: 'Memory Chart' })).toBeInTheDocument()
-    const navigation = screen.getByRole('navigation', { name: 'Primary navigation' })
+    const navigation = screen.getByRole('navigation', { name: 'Utility pages' })
     expect(navigation.querySelectorAll('li')).toHaveLength(3)
     const levels = [...document.querySelectorAll('h1, h2, h3, h4, h5, h6')].map(node => Number(node.tagName.slice(1)))
     expect(levels.every((level, index) => index === 0 || level <= levels[index - 1] + 1)).toBe(true)
@@ -482,6 +493,19 @@ describe('App shell semantics', () => {
     await screen.findByRole('heading', { name: 'Tokens' })
     const settingsLevels = [...document.querySelectorAll('h1, h2, h3, h4, h5, h6')].map(node => Number(node.tagName.slice(1)))
     expect(settingsLevels.every((level, index) => index === 0 || level <= settingsLevels[index - 1] + 1)).toBe(true)
+  })
+
+  it('keeps activity connection status internal and out of the shell', async () => {
+    vi.stubGlobal('EventSource', MockEventSource)
+    mockApi(appResponses())
+    render(<App />)
+    await screen.findByRole('region', { name: 'Memory chart workspace' })
+    expect(screen.queryByText('reconnecting')).not.toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Reconnecting to activity stream' })).toBeInTheDocument()
+    await waitFor(() => expect(MockEventSource.instances.length).toBeGreaterThan(0))
+    act(() => MockEventSource.instances[MockEventSource.instances.length - 1]?.onopen?.())
+    expect(screen.queryByText('activity connected')).not.toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Activity stream connected' })).toBeInTheDocument()
   })
 })
 
@@ -566,7 +590,7 @@ describe('App · automatic local UI session', () => {
     vi.stubGlobal('EventSource', MockEventSource)
     const { fetchMock } = mockApi(appResponses())
     const view = render(<App />)
-    await screen.findByRole('navigation', { name: 'Primary navigation' })
+    await screen.findByRole('navigation', { name: 'Utility pages' })
     await userEvent.setup().click(screen.getByRole('button', { name: /approvals/i }))
     fetchMock.mockResolvedValueOnce({ ok: false, status: 401, statusText: 'Unauthorized', text: async () => JSON.stringify({ detail: 'expired' }) } as Response)
     vi.spyOn(console, 'error').mockImplementation(() => undefined)

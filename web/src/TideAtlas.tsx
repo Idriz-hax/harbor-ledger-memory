@@ -1,17 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import cytoscape, { Core, StylesheetJson } from 'cytoscape'
-import { Alert, Box, Button, Drawer, IconButton, Paper, Stack, Tooltip, Typography, useMediaQuery } from '@mui/material'
+import { Box, Button, Drawer, IconButton, Paper, Stack, Tooltip, Typography, useMediaQuery } from '@mui/material'
 import { Add, CenterFocusStrong, Close, Fullscreen, Remove, Refresh, Shuffle } from '@mui/icons-material'
 import { api, type Activity } from './main'
-import { type ActivityKind } from './appTheme'
+import { activityColors, type ActivityKind } from './appTheme'
 import { MAX_ZOOM, MIN_ZOOM, viewLevelForZoom, type GraphView, type GraphCluster } from './graphView'
 import { buildCoastalPlacement, clearPositionOverrides, isIndexPath, loadPositionOverrides, savePositionOverride, settleOneHop, type Island } from './coastalLayout'
 import { LiveTraversalController, type LiveTraversalEvent } from './liveTraversal'
+import { useToast } from './ToastProvider'
 
 type ViewState = { pan: { x: number; y: number }; zoom: number }
 
 /* Map event types to activity colour categories. */
-const eventToKind = (eventType: string): ActivityKind => {
+const eventToKind = (eventType: string, action?: unknown): ActivityKind => {
+  if (eventType === 'memory_access' && ['query_result', 'explicit_read'].includes(String(action))) return 'read'
   const t = eventType.toLowerCase()
   if (['read', 'query', 'retrieval', 'retrieve', 'get'].some(k => t.includes(k))) return 'read'
   if (['write', 'create', 'update', 'mutation', 'delete', 'insert'].some(k => t.includes(k))) return 'write'
@@ -20,17 +22,16 @@ const eventToKind = (eventType: string): ActivityKind => {
   return 'default'
 }
 
-const folderPalette = ['#59d9b1', '#6d9cff', '#bd7cff', '#ff8a70', '#e6bf69', '#45c2d9', '#e98fb4', '#a7d46f'] as const
+const folderPalette = ['#7897a8', '#718ca6', '#9a879f', '#bd795f', '#bf9a68', '#6d9aa0', '#a47882', '#91a07a'] as const
 
 export const topLevelFolder = (scope: string) => scope.split('/').filter(Boolean)[0] || '(root)'
 
 const stableHash = (value: string) => [...value].reduce((hash, character) => ((hash * 31) + character.charCodeAt(0)) >>> 0, 2166136261)
 
 const activityScope = (event: Activity) => {
-  const { scope_kind: kind, scope_id: id } = event.payload
+  const { scope_kind: kind } = event.payload
   if (typeof kind !== 'string' || !kind) return null
-  const label = kind === 'agent' ? 'Agent' : kind === 'token' ? 'Token' : 'Scope'
-  return typeof id === 'string' && id ? `${label} · ${stableHash(id).toString(16).padStart(8, '0')}` : label
+  return kind === 'agent' ? 'Agent' : kind === 'token' ? 'Token' : 'Scope'
 }
 
 /** Stable, high-contrast colors keep a folder recognizable across view changes. */
@@ -62,22 +63,22 @@ export const relativeActivityTime = (createdAt: string, now = Date.now()) => {
 }
 
 /* Build Cytoscape stylesheet — nautical dark theme with distinct node shapes. */
-const computeStyles = (): StylesheetJson => [
+const computeStyles = (small = false): StylesheetJson => [
   { selector: 'node', style: {
     label: 'data(label)',
     'background-color': 'data(color)',
     'border-color': 'data(color)',
     'border-width': '1.5',
-    color: '#c8d8d6',
+    color: '#e6e5dc',
     'font-family': '"IBM Plex Sans", sans-serif',
-    'font-size': '9',
+    'font-size': small ? '16' : '9',
     width: '14',
     height: '14',
     shape: 'ellipse',
     'text-valign': 'bottom',
     'text-margin-y': 5,
-    'text-opacity': 0.72,
-    'min-zoomed-font-size': 8,
+    'text-opacity': 0.9,
+    'min-zoomed-font-size': small ? 6 : 8,
     'text-wrap': 'ellipsis',
     'text-max-width': '100',
   }},
@@ -96,7 +97,7 @@ const computeStyles = (): StylesheetJson => [
   }},
   { selector: 'node:selected', style: {
     'border-width': '3',
-    'border-color': '#e6bf69',
+    'border-color': '#b77a22',
     'text-opacity': 1,
     'min-zoomed-font-size': 0,
     'font-weight': 'bold',
@@ -104,18 +105,18 @@ const computeStyles = (): StylesheetJson => [
     'z-index': 99,
   }},
   { selector: 'node:active', style: {
-    'border-color': '#e6bf69',
+    'border-color': '#b77a22',
     'border-width': '2.5',
   }},
   { selector: 'edge', style: {
-    'line-color': 'rgba(100, 140, 160, 0.2)',
+    'line-color': 'rgba(144, 164, 181, 0.34)',
     width: '1',
     opacity: 0.4,
     'curve-style': 'straight',
     'line-style': 'solid',
   }},
   { selector: 'edge:active', style: {
-    'line-color': 'rgba(230, 191, 105, 0.4)',
+    'line-color': 'rgba(226, 161, 125, 0.48)',
     opacity: 0.6,
     width: '1.5',
   }},
@@ -128,13 +129,21 @@ const computeStyles = (): StylesheetJson => [
     'z-index': 98,
   }},
   { selector: 'edge.is-neighbor', style: {
-    'line-color': 'rgba(89, 217, 177, .65)',
+    'line-color': 'rgba(140, 182, 200, .78)',
     opacity: 0.9,
     width: '1.5',
   }},
-  { selector: 'node.traversal-read', style: ({ 'border-color': '#62e8f2', 'border-width': '3.5', 'shadow-color': '#62e8f2', 'shadow-blur': 16, 'shadow-opacity': 0.72, 'shadow-offset-x': 0, 'shadow-offset-y': 0, 'z-index': 125 } as any) },
-  { selector: 'node.traversal-write', style: ({ 'border-color': '#f4bd62', 'border-width': '3.5', 'shadow-color': '#f4bd62', 'shadow-blur': 16, 'shadow-opacity': 0.72, 'shadow-offset-x': 0, 'shadow-offset-y': 0, 'z-index': 125 } as any) },
-  { selector: 'node.traversal-pulse', style: ({ 'shadow-blur': 28, 'shadow-opacity': 1 } as any) },
+  { selector: 'node.traversal-read', style: {
+    'border-color': '#62e8f2', 'border-width': '3.5',
+    'underlay-color': '#62e8f2', 'underlay-opacity': 0.72, 'underlay-padding': 16,
+    'z-index': 125,
+  }},
+  { selector: 'node.traversal-write', style: {
+    'border-color': '#f4bd62', 'border-width': '3.5',
+    'underlay-color': '#f4bd62', 'underlay-opacity': 0.72, 'underlay-padding': 16,
+    'z-index': 125,
+  }},
+  { selector: 'node.traversal-pulse', style: { 'underlay-padding': 28, 'underlay-opacity': 1 } },
   { selector: 'edge.traversal-forward', style: {
     'line-color': '#62e8f2', 'target-arrow-color': '#62e8f2', 'target-arrow-shape': 'triangle', 'arrow-scale': 1.2,
     opacity: 1, width: '3', 'line-style': 'dashed', 'line-dash-pattern': [8, 5], 'line-dash-offset': 0, 'z-index': 124,
@@ -143,24 +152,24 @@ const computeStyles = (): StylesheetJson => [
     'line-color': '#f4bd62', 'target-arrow-color': '#f4bd62', 'target-arrow-shape': 'triangle', 'arrow-scale': 1.2,
     opacity: 1, width: '3', 'line-style': 'dashed', 'line-dash-pattern': [8, 5], 'line-dash-offset': 0, 'z-index': 124,
   }},
-  { selector: 'node.activity-glow', style: {
-    'border-color': '#f5d889',
+  ...(['read', 'write', 'scan', 'propose', 'default'] as ActivityKind[]).map(kind => ({ selector: `node.activity-${kind}`, style: {
+    'border-color': activityColors[kind],
     'border-width': '4',
     'z-index': 120,
-  }},
+  }})),
   { selector: 'node.route-trace', style: {
     'border-width': '2.5',
     'z-index': 110,
   }},
-  { selector: 'edge.route-trace', style: {
-    'line-color': '#59d9b1',
+  ...(['read', 'write', 'scan', 'propose', 'default'] as ActivityKind[]).map(kind => ({ selector: `edge.route-${kind}`, style: {
+    'line-color': activityColors[kind],
     opacity: 1,
     width: '2.5',
     'line-style': 'dashed',
     'line-dash-pattern': [8, 5],
-  }},
+  }})),
   { selector: 'node.activity-beacon', style: {
-    'border-color': '#e6bf69',
+    'border-color': '#b77a22',
     'border-width': '3',
     'z-index': 115,
   }},
@@ -175,6 +184,7 @@ const applyView = (instance: Core, view: GraphView, layoutSeed?: string | number
     loadPositionOverrides(generation),
     layoutSeed,
   )
+  const existingIds = new Set(instance.nodes().map(node => String(node.id())))
   const desiredNodes = view.clusters.map((cluster) => ({
     data: {
       id: cluster.id,
@@ -186,7 +196,7 @@ const applyView = (instance: Core, view: GraphView, layoutSeed?: string | number
        folder: topLevelFolder(cluster.scope),
        island: topLevelFolder(cluster.scope),
     },
-    position: placement.positions[cluster.id],
+    ...(existingIds.has(cluster.id) ? {} : { position: placement.positions[cluster.id] }),
     locked: false,
        classes: view.level === 2 && isIndexPath(cluster.scope) ? 'index-port'
       : 'file-node',
@@ -197,12 +207,12 @@ const applyView = (instance: Core, view: GraphView, layoutSeed?: string | number
   const currentIds = new Set(current.map(el => String(el.id())))
   current.filter(el => !desiredIds.has(String(el.id()))).remove()
 
-  /* Update colours on persisting nodes. */
-  const existingNodes = instance.nodes().map(en => ({ id: String(en.data('id')), color: String(en.data('color')) }))
   desiredNodes.forEach(n => {
-    const existing = existingNodes.find(en => en.id === String(n.data.id))
-    if (existing && existing.color !== String(n.data.color)) {
-      instance.getElementById(String(n.data.id)).forEach(el => { el.data('color', n.data.color) })
+    if (existingIds.has(String(n.data.id))) {
+      const existing = instance.getElementById(String(n.data.id))
+      existing.forEach(el => Object.entries(n.data).forEach(([key, value]) => el.data(key, value)))
+      existing.removeClass('index-port file-node')
+      existing.addClass(String(n.classes))
     }
   })
 
@@ -211,7 +221,7 @@ const applyView = (instance: Core, view: GraphView, layoutSeed?: string | number
     ...desiredEdges.filter(e => !currentIds.has(String(e.data.id))),
   ]
   if (additions.length) instance.add(additions)
-  instance.nodes().forEach(node => {
+  instance.nodes().filter(node => !currentIds.has(String(node.id()))).forEach(node => {
     const position = placement.positions[node.id()]
     if (position) node.position(position)
   })
@@ -219,23 +229,6 @@ const applyView = (instance: Core, view: GraphView, layoutSeed?: string | number
 }
 
 const coastHash = (value: string) => [...value].reduce((acc, char) => ((acc * 31) + char.charCodeAt(0)) >>> 0, 2166136261)
-export const nodeMotionPhase = (id: string) => {
-  const hash = coastHash(`tide-motion:${id}`)
-  return {
-    x: (hash % 628) / 100,
-    y: ((hash >>> 8) % 628) / 100,
-    periodX: 20 + (hash % 16),
-    periodY: 20 + ((hash >>> 12) % 16),
-  }
-}
-
-export const idleFloatOffset = (id: string, seconds: number) => {
-  const phase = nodeMotionPhase(id)
-  return {
-    x: Math.sin((seconds / phase.periodX) * Math.PI * 2 + phase.x) * 0.75,
-    y: Math.sin((seconds / phase.periodY) * Math.PI * 2 + phase.y) * 0.75,
-  }
-}
 
 /* A deterministic, bounded coastline: fixed segments keep the overlay calm and cheap. */
 const coastPath = (radius: number, key: string) => {
@@ -263,6 +256,7 @@ const islandsFromFinalPositions = (instance: Core, islands: Island[]): Island[] 
 })
 
 export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { events: Activity[]; onRefresh?: () => void; publicGraphOnly?: boolean }) {
+  const { notify } = useToast()
   const container = useRef<HTMLDivElement>(null)
   const chartContainer = useRef<HTMLDivElement>(null)
   const coreRef = useRef<Core | null>(null)
@@ -274,13 +268,16 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const [error, setError] = useState('')
   const [fullScreen, setFullScreen] = useState(false)
   const [scanning, setScanning] = useState(false)
-  const [rescanSuccess, setRescanSuccess] = useState<{ notes: number; diagnostics: number } | null>(null)
   const [traversalError, setTraversalError] = useState(false)
   const [islands, setIslands] = useState<Island[]>([])
   const [layoutRevision, setLayoutRevision] = useState(0)
+  const mountedRef = useRef(true)
+  const scanTimeoutRef = useRef<number | null>(null)
   const viewRef = useRef(view)
   const scopeRef = useRef(scope)
   const viewportRef = useRef(viewport)
+  const fullscreenViewportRef = useRef<ViewState | null>(null)
+  const fullscreenFrameRef = useRef<number | null>(null)
   const requestGenerationRef = useRef(0)
   const rearrangeNonceRef = useRef(0)
   const requestControllerRef = useRef<AbortController | null>(null)
@@ -288,7 +285,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const levelDebounceRef = useRef<number | null>(null)
   const initialWholeVaultLayoutRef = useRef(false)
   const suppressViewportHandlingRef = useRef(false)
-  const pulseRef = useRef<{ cancelled: boolean; elements: ReturnType<Core['elements']> | null; timer: number | null } | null>(null)
+  const pulseRef = useRef<{ cancelled: boolean; motionDisabled: boolean; eventId: number; view: GraphView; elements: ReturnType<Core['elements']>[]; timer: number | null } | null>(null)
   const draggingRef = useRef(new Set<string>())
   const restingPositionsRef = useRef<Record<string, { x: number; y: number }>>({})
   const dragSamplesRef = useRef(new Map<string, { x: number; y: number; time: number }[]>())
@@ -301,21 +298,6 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const reducedMotionRef = useRef(reducedMotion)
   reducedMotionRef.current = reducedMotion
-
-  const resizeChart = useCallback(() => {
-    coreRef.current?.resize()
-  }, [])
-
-  useEffect(() => {
-    const chart = chartContainer.current
-    if (!chart || typeof document === 'undefined') return
-    const onFullscreenChange = () => {
-      setFullScreen(document.fullscreenElement === chart)
-      window.requestAnimationFrame(resizeChart)
-    }
-    document.addEventListener('fullscreenchange', onFullscreenChange)
-    return () => document.removeEventListener('fullscreenchange', onFullscreenChange)
-  }, [resizeChart])
 
   const loadView = useCallback(async (level: number, nextScope: string | null = scopeRef.current) => {
     const generation = ++requestGenerationRef.current
@@ -340,6 +322,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       } while (cursor)
       if (generation === requestGenerationRef.current && firstResponse && Array.isArray(firstResponse.clusters) && Array.isArray(firstResponse.edges)) {
         setView({ ...firstResponse, clusters: [...clusters.values()], edges: [...edges.values()] })
+        setSelected(current => current ? clusters.get(current.id) ?? null : null)
       }
     } catch (e) {
       if (generation === requestGenerationRef.current && nextScope && e instanceof Error && e.message === 'scope is not accessible or contains no notes') {
@@ -357,6 +340,14 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
 
   /* Default: load all individual files (level 2, no scope = whole vault). */
   useEffect(() => { loadView(2, null) }, [loadView])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (scanTimeoutRef.current !== null) window.clearTimeout(scanTimeoutRef.current)
+    }
+  }, [])
 
   const syncViewport = useCallback(() => {
     const instance = coreRef.current
@@ -384,6 +375,44 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     }, 400)
   }, [loadView])
 
+  useEffect(() => {
+    const chart = chartContainer.current
+    if (!chart || typeof document === 'undefined') return
+    const onFullscreenChange = () => {
+      const entering = document.fullscreenElement === chart
+      setFullScreen(entering)
+      if (fullscreenFrameRef.current !== null) window.cancelAnimationFrame(fullscreenFrameRef.current)
+      fullscreenFrameRef.current = window.requestAnimationFrame(() => {
+        fullscreenFrameRef.current = null
+        if (chartContainer.current !== chart) return
+        const instance = coreRef.current
+        instance?.resize()
+        if (!instance) return
+        if (entering && !fullscreenViewportRef.current) {
+          fullscreenViewportRef.current = { pan: instance.pan(), zoom: instance.zoom() }
+          suppressViewportHandlingRef.current = true
+          instance.fit(instance.nodes(), 72)
+          syncViewport()
+          suppressViewportHandlingRef.current = false
+        } else if (!entering && fullscreenViewportRef.current) {
+          const previous = fullscreenViewportRef.current
+          fullscreenViewportRef.current = null
+          suppressViewportHandlingRef.current = true
+          instance.pan(previous.pan)
+          instance.zoom(previous.zoom)
+          syncViewport()
+          suppressViewportHandlingRef.current = false
+        }
+      })
+    }
+    document.addEventListener('fullscreenchange', onFullscreenChange)
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange)
+      if (fullscreenFrameRef.current !== null) window.cancelAnimationFrame(fullscreenFrameRef.current)
+      fullscreenFrameRef.current = null
+    }
+  }, [syncViewport])
+
   /* Create the core exactly once. */
   useEffect(() => {
     if (!container.current || coreRef.current) return
@@ -393,7 +422,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       layout: { name: 'null' },
       minZoom: MIN_ZOOM,
       maxZoom: MAX_ZOOM,
-      style: computeStyles(),
+      style: computeStyles(small),
     })
     coreRef.current = instance
     const traversalController = new LiveTraversalController(instance, {
@@ -523,6 +552,18 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
 
   useEffect(() => { traversalControllerRef.current?.setReducedMotion(reducedMotion) }, [reducedMotion])
 
+  useEffect(() => { coreRef.current?.style(computeStyles(small)) }, [small])
+
+  useEffect(() => {
+    if (!reducedMotion) return
+    const current = pulseRef.current
+    if (!current) return
+    current.motionDisabled = true
+    current.elements.forEach(elements => {
+      elements.stop().removeStyle('opacity border-width')
+    })
+  }, [reducedMotion])
+
   /* Traversal is deliberately separate from the activity history stream. */
   useEffect(() => {
     if (publicGraphOnly) return
@@ -560,8 +601,18 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
      work happens here: activity is a visual signal layered over stable positions. */
   useEffect(() => {
     const instance = coreRef.current
-    if (!instance || !view || !events.length) return
-    const latest = [...events].reverse().find(event => event.event_type === 'memory_access')
+    if (!instance || !view) return
+    const latest = events.slice().reverse().find(event => event.event_type === 'memory_access')
+    const previous = pulseRef.current
+    if (previous && (previous.view !== view || previous.eventId !== latest?.id)) {
+      previous.cancelled = true
+      if (previous.timer !== null) window.clearTimeout(previous.timer)
+      previous.elements.forEach(elements => {
+        elements.stop().removeStyle('opacity border-width')
+        elements.removeClass('activity-glow activity-read activity-write activity-scan activity-propose activity-default activity-beacon route-trace route-read route-write route-scan route-propose route-default')
+      })
+      pulseRef.current = null
+    }
     if (!latest) return
     if (lastEventId.current === latest.id) return
     const payload = latest.payload as Record<string, string>
@@ -576,42 +627,64 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     const routeNodeIds = new Set([...targetIds, ...routeEdges.map(edge => String(edge.data('source'))), ...routeEdges.map(edge => String(edge.data('target')))])
     const routeNodes = instance.nodes().filter(node => routeNodeIds.has(node.id()))
     const prev = pulseRef.current
-    if (prev) { prev.cancelled = true; if (prev.timer !== null) window.clearTimeout(prev.timer); instance.elements().removeClass('activity-glow activity-beacon route-trace') }
-    const handle = { cancelled: false, elements: routeEdges, timer: null as number | null }
-    pulseRef.current = handle
-    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    if (prev) {
+      prev.cancelled = true
+      if (prev.timer !== null) window.clearTimeout(prev.timer)
+      prev.elements.forEach(elements => {
+        elements.stop().removeStyle('opacity border-width')
+        elements.removeClass('activity-glow activity-read activity-write activity-scan activity-propose activity-default activity-beacon route-trace route-read route-write route-scan route-propose route-default')
+      })
+    }
+    const reduced = reducedMotionRef.current
     const duration = reduced ? 0 : 260
+    const handle = { cancelled: false, motionDisabled: reduced, eventId: latest.id, view, elements: [routeNodes, routeEdges], timer: null as number | null }
+    pulseRef.current = handle
     matches.addClass('activity-glow')
     routeNodes.addClass('route-trace')
     routeEdges.addClass('route-trace')
-    const kind = eventToKind(latest.event_type)
+    const kind = eventToKind(latest.event_type, payload.action)
+    matches.addClass(`activity-${kind}`)
+    routeEdges.addClass(`route-${kind}`)
     if (kind === 'write' || kind === 'scan') matches.addClass('activity-beacon')
-    routeNodes.animate({ style: { opacity: 1 } as Record<string, unknown>, duration })
-    routeEdges.animate({ style: { opacity: 1 } as Record<string, unknown>, duration })
-    if (kind === 'write' || kind === 'scan') {
+    if (!reduced) {
+      routeNodes.animate({ style: { opacity: 1 } as Record<string, unknown>, duration })
+      routeEdges.animate({ style: { opacity: 1 } as Record<string, unknown>, duration })
+    }
+    if (!reduced && (kind === 'write' || kind === 'scan')) {
       matches.animate({ style: { 'border-width': 6, opacity: 0.65 } as Record<string, unknown>, duration })
     }
     const midTimer = window.setTimeout(() => {
       if (handle.cancelled) return
-      routeNodes.animate({ style: { opacity: 1 } as Record<string, unknown>, duration })
-      routeEdges.animate({ style: { opacity: 0.4 } as Record<string, unknown>, duration })
-      if (kind === 'write' || kind === 'scan') matches.animate({ style: { 'border-width': 2, opacity: 1 } as Record<string, unknown>, duration })
+      if (!handle.motionDisabled && !reducedMotionRef.current) {
+        routeNodes.animate({ style: { opacity: 1 } as Record<string, unknown>, duration })
+        routeEdges.animate({ style: { opacity: 0.4 } as Record<string, unknown>, duration })
+        if (kind === 'write' || kind === 'scan') matches.animate({ style: { 'border-width': 2, opacity: 1 } as Record<string, unknown>, duration })
+      }
     }, duration)
     handle.timer = window.setTimeout(() => {
       if (handle.cancelled) return
       window.clearTimeout(midTimer)
-       routeEdges.stop()
-       matches.removeClass('activity-glow activity-beacon')
+        routeEdges.stop()
+        routeNodes.removeStyle('opacity border-width')
+        routeEdges.removeStyle('opacity border-width')
+       matches.removeClass('activity-glow activity-read activity-write activity-scan activity-propose activity-default activity-beacon')
        routeNodes.removeClass('route-trace')
-       routeEdges.removeClass('route-trace')
+       routeEdges.removeClass('route-trace route-read route-write route-scan route-propose route-default')
        if (pulseRef.current === handle) pulseRef.current = null
-    }, reduced ? 0 : 900)
+     }, 900)
   }, [events, view])
 
   /* Cleanup pulse on unmount. */
   useEffect(() => () => {
     const prev = pulseRef.current
-    if (prev) { prev.cancelled = true; if (prev.timer !== null) window.clearTimeout(prev.timer); prev.elements?.stop() }
+    if (prev) {
+      prev.cancelled = true
+      if (prev.timer !== null) window.clearTimeout(prev.timer)
+      prev.elements.forEach(elements => {
+        elements.stop().removeStyle('opacity border-width')
+        elements.removeClass('activity-glow activity-read activity-write activity-scan activity-propose activity-default activity-beacon route-trace route-read route-write route-scan route-propose route-default')
+      })
+    }
   }, [])
 
   const zoomBy = (factor: number) => {
@@ -623,15 +696,36 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const selectCluster = async (cluster: GraphCluster) => { scopeRef.current = cluster.scope; setScope(cluster.scope); setSelected(cluster); await loadView(2, cluster.scope) }
   const handleRescan = async () => {
     if (scanning) return
-    setScanning(true); setError(''); setRescanSuccess(null)
+    setScanning(true); setError('')
     try {
+      const before = await api<{ last_scan_completed_at?: string | null }>('/api/v1/status')
+      if (!mountedRef.current) return
       await api('/api/v1/scan', { method: 'POST' })
-      const status = await api<{ indexed_notes?: number; diagnostics?: number }>('/api/v1/status')
-      setRescanSuccess({ notes: status.indexed_notes ?? 0, diagnostics: status.diagnostics ?? 0 })
+      if (!mountedRef.current) return
+      let status: { indexed_notes?: number; diagnostics?: number; last_scan_completed_at?: string | null } | undefined
+      for (let poll = 0; poll < 60; poll += 1) {
+        await new Promise<void>(resolve => {
+          scanTimeoutRef.current = window.setTimeout(() => {
+            scanTimeoutRef.current = null
+            resolve()
+          }, 1000)
+        })
+        if (!mountedRef.current) return
+        status = await api<{ indexed_notes?: number; diagnostics?: number; last_scan_completed_at?: string | null }>('/api/v1/status')
+        if (!mountedRef.current) return
+        if (status.last_scan_completed_at && status.last_scan_completed_at !== before.last_scan_completed_at) break
+        status = undefined
+      }
+      if (!status) throw new Error('Scan is still running. Try again shortly.')
+      notify({ message: 'Memory chart refreshed', severity: 'success' })
       onRefresh?.()
       await loadView(viewRef.current?.level ?? 2, scopeRef.current)
-    } catch (e) { setError(e instanceof Error ? e.message : 'rescan failed') }
-    finally { setScanning(false) }
+    } catch (e) {
+      if (mountedRef.current) {
+        setError(e instanceof Error ? e.message : 'rescan failed')
+        notify({ message: 'Chart rescan failed', severity: 'error' })
+      }
+    } finally { if (mountedRef.current) setScanning(false) }
   }
   const chartGeneration = (currentView: GraphView) => currentView.generation ?? `${currentView.level}:${currentView.scope ?? 'vault'}`
   const rearrangeChart = () => {
@@ -651,6 +745,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     restingPositionsRef.current = { ...restingPositionsRef.current, ...placement.positions }
     setIslands(islandsFromFinalPositions(instance, placement.islands))
     setLayoutRevision(revision => revision + 1)
+    notify({ message: 'Chart layout rearranged', severity: 'success' })
   }
   const resetChartLayout = () => {
     const instance = coreRef.current
@@ -668,6 +763,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     instance.fit(instance.nodes(), 72)
     syncViewport()
     suppressViewportHandlingRef.current = false
+    notify({ message: 'Chart layout reset', severity: 'success' })
   }
   const toggleFullscreen = async () => {
     const chart = chartContainer.current
@@ -682,55 +778,36 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       /* Fullscreen is optional; browsers can reject it without affecting the chart. */
     }
   }
-  const chartHeight = fullScreen ? '100vh' : small ? 'calc(100vh - 180px)' : 'min(760px, calc(100vh - 250px))'
+  const chartHeight = '100dvh'
 
   /* The activity stream is supplied oldest first. */
-  const radarEvents = events.filter(event => event.event_type === 'memory_access').reverse()
+  const latestActivity = events.slice().reverse().find(event => event.event_type === 'memory_access')
   const folderGroups = [...new Set((view?.clusters ?? []).map(cluster => topLevelFolder(cluster.scope)))].sort()
 
   const toScreenX = (x: number) => x * viewport.zoom + viewport.pan.x
   const toScreenY = (y: number) => y * viewport.zoom + viewport.pan.y
 
-  return <Box sx={{ width: '100%', maxWidth: 'none', mx: 'auto' }}>
-    <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ md: 'end' }} gap={2} mb={2}>
-      <Box>
-        <Typography variant="overline" color="primary">MEMORY CHART · TIDE ATLAS</Typography>
-        <Typography variant="h2" sx={{ fontSize: { xs: '2.2rem', md: '3.2rem' } }}>{view ? `${view.clusters.reduce((sum, c) => sum + c.member_count, 0)} notes charted` : 'Charting…'}</Typography>
-        <Typography color="text.secondary">A bounded survey of the local ledger. Zoom in to enter an archive; zoom out to read its coastline.</Typography>
-      </Box>
-      <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
-        {!publicGraphOnly && traversalError && <Box className="live-indicator" role="status">
-          <Box className="live-dot disconnected" />
-          <span>RECONNECTING</span>
-        </Box>}
-        {!publicGraphOnly && <Button startIcon={<Refresh />} onClick={handleRescan} disabled={scanning} sx={{ color: 'text.secondary', border: 1, borderColor: 'rgba(118, 163, 174, .3)', borderRadius: 6, '&:hover': { borderColor: 'rgba(230, 191, 105, .5)', background: 'rgba(230, 191, 105, .06)' } }}>
-          {scanning ? 'Scanning…' : 'Rescan'}
-        </Button>}
-        {rescanSuccess && <Alert severity="success" role="status" sx={{ flexBasis: '100%', py: 0.75 }}>Catalog rebuilt from Markdown · {rescanSuccess.notes} notes · {rescanSuccess.diagnostics} diagnostics. No vault files were modified.</Alert>}
-      </Stack>
-    </Stack>
+  return <Box className="atlas-workspace" component="section" aria-label="Memory chart workspace" sx={{ width: '100%', maxWidth: 'none', mx: 'auto' }}>
     {error && <Box sx={{ mb: 1, p: 1.5, borderRadius: 6, background: 'rgba(240, 128, 114, .1)', border: '1px solid rgba(240, 128, 114, .3)', color: '#f08072', fontSize: 13, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span>{error}</span><Button size="small" onClick={() => loadView(view?.level ?? 2, scope)} sx={{ color: '#f08072', fontSize: 12 }}>Retry</Button></Box>}
-     <Paper ref={chartContainer} className="tide-atlas" sx={{ position: fullScreen ? 'fixed' : 'relative', inset: fullScreen ? 0 : undefined, zIndex: fullScreen ? 1200 : undefined, height: chartHeight, overflow: 'hidden', bgcolor: 'transparent', border: '1px solid rgba(118, 163, 174, .15)' }}>
-      {/* Cytoscape graph */}
-      <Box ref={container} role="application" tabIndex={0} aria-label="Tide Atlas memory chart. Pan and zoom to explore notes." sx={{ position: 'absolute', inset: 0, cursor: 'grab', '&:active': { cursor: 'grabbing' } }} />
+     <Typography component="h1" className="sr-only">Memory Chart</Typography>
+         <Paper ref={chartContainer} className="tide-atlas" sx={{ position: 'relative', height: chartHeight, width: '100vw', overflow: 'hidden', bgcolor: 'transparent', border: 0, borderRadius: 0 }}>
+       {/* Cytoscape graph */}
+       <Box ref={container} role="application" tabIndex={0} aria-label="Tide Atlas memory chart. Pan and zoom to explore notes." sx={{ position: 'absolute', inset: 0, cursor: 'grab', '&:active': { cursor: 'grabbing' } }} />
+        {!error && view && view.clusters.length === 0 && <Box role="status" aria-live="polite"><Typography component="h2" className="atlas-empty-state">{publicGraphOnly ? 'No notes to display. Browse ledger entries.' : 'No notes to display. Browse ledger entries or rescan.'}</Typography></Box>}
+       <Box className="atlas-readout" aria-label="Chart totals"><span><strong>{view?.clusters.reduce((total, cluster) => total + cluster.member_count, 0) ?? '—'}</strong> NOTES</span><i /><span><strong>{view?.edges.length ?? '—'}</strong> LINKS</span><i /><span><strong>{folderGroups.length || '—'}</strong> COLLECTIONS</span></Box>
 
       {/* Controls — top-left */}
-       <Stack direction="row" spacing={.5} sx={{ position: 'absolute', top: 14, left: 14, zIndex: 3 }} data-layout-revision={layoutRevision}>
+        <Stack className="atlas-controls glass-panel" component="nav" aria-label="Chart controls" direction="row" spacing={.5} sx={{ position: 'absolute', top: 14, right: 14, zIndex: 3 }} data-layout-revision={layoutRevision}>
           <Tooltip title="Zoom in"><IconButton aria-label="Zoom in" onClick={() => zoomBy(1.25)} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><Add sx={{ fontSize: 16 }} /></IconButton></Tooltip>
           <Tooltip title="Zoom out"><IconButton aria-label="Zoom out" onClick={() => zoomBy(.8)} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><Remove sx={{ fontSize: 16 }} /></IconButton></Tooltip>
           <Tooltip title="Rearrange layout"><IconButton aria-label="Rearrange layout" onClick={rearrangeChart} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><Shuffle sx={{ fontSize: 16 }} /></IconButton></Tooltip>
           <Tooltip title="Reset view"><IconButton aria-label="Reset view" onClick={resetChartLayout} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><CenterFocusStrong sx={{ fontSize: 16 }} /></IconButton></Tooltip>
+          {!publicGraphOnly && <Tooltip title={scanning ? 'Rescan in progress' : 'Rescan'}><span><IconButton aria-label="Rescan" aria-busy={scanning} disabled={scanning} onClick={() => void handleRescan()} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><Refresh sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>}
           <Tooltip title={fullScreen ? 'Exit fullscreen' : 'Enter fullscreen'}><IconButton aria-label={fullScreen ? 'Exit fullscreen' : 'Enter fullscreen'} onClick={toggleFullscreen} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}>{fullScreen ? <Close sx={{ fontSize: 16 }} /> : <Fullscreen sx={{ fontSize: 16 }} />}</IconButton></Tooltip>
       </Stack>
 
-      {/* Compass / level indicator — top-right */}
-      <Box sx={{ position: 'absolute', right: 16, top: 16, zIndex: 3, color: 'rgba(233, 243, 242, .5)', fontFamily: '"IBM Plex Mono", monospace', fontSize: 10, letterSpacing: '.1em' }}>N · TIDE ATLAS · {view?.level === 2 ? 'FILES' : 'COAST'}</Box>
 
-      {/* Zoom / bearing count — bottom-center */}
-      <Box sx={{ position: 'absolute', bottom: 14, left: '50%', transform: 'translateX(-50%)', zIndex: 3, color: 'rgba(233, 243, 242, .4)', fontFamily: '"IBM Plex Mono", monospace', fontSize: 10 }}>
-        zoom {viewport.zoom.toFixed(2)} · {view?.clusters.length ?? 0} bearings
-      </Box>
-
+      <Box className="atlas-bottom-dock">
       {/* Legend — bottom-left */}
        <Box className="atlas-legend glass-panel">
          {folderGroups.length > 0 && <>
@@ -748,28 +825,23 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
         <Box className="legend-item"><Box className="legend-dot memory" /><span>memory</span></Box>
         <Box className="legend-item" sx={{ mt: .5, pt: .5, borderTop: '1px solid rgba(118,163,174,.15)' }}><Box sx={{ width: 10, height: 10, borderRadius: '50%', background: 'rgba(84, 110, 122, .6)', border: '1px solid rgba(84, 110, 122, .8)' }} /><span>file</span></Box>
          <Box className="legend-item"><Box sx={{ width: 10, height: 10, transform: 'rotate(45deg)', background: 'rgba(200, 216, 214, .34)', border: '1px solid rgba(200, 216, 214, .72)' }} /><span>index</span></Box>
-      </Box>
+       </Box>
+       {!publicGraphOnly && <Box component="section" className="activity-queue" aria-label="Latest activity" sx={{ bgcolor: 'background.paper', color: 'text.primary', borderColor: 'divider' }}>
+        {latestActivity ? <div className="activity-queue-item">
+          <span className="activity-queue-detail"><span className="activity-queue-action">{latestActivity.payload.action === 'query_result' ? 'Query result' : latestActivity.payload.action === 'explicit_read' ? 'Explicit read' : 'Memory access'}</span><span className="activity-queue-path">{activityTarget(latestActivity)}</span>{activityScope(latestActivity) && <span className="activity-queue-scope">{activityScope(latestActivity)}</span>}</span>
+        </div> : <p className="activity-queue-empty">No recent activity</p>}
+       </Box>}
+       </Box>
 
-     </Paper>
-    <Box component="details" sx={{ mt: 1.5, color: 'text.secondary', fontSize: 13, '& summary': { cursor: 'pointer', py: 1 }, '& ol': { maxHeight: 240, overflowY: 'auto', pl: 3 }, '& button': { color: 'text.primary', background: 'transparent', border: 0, textAlign: 'left', cursor: 'pointer', py: 1, px: 1, overflowWrap: 'anywhere' }, '& button:hover': { textDecoration: 'underline' } }}>
-      <summary>Browse map features</summary>
-      {!view ? <p>Loading map features…</p> : view.clusters.length === 0 ? <p>No map features available.</p> : <ol>
+      </Paper>
+      <Box component="details" className="atlas-feature-browser" sx={{ mt: 1.5, color: 'text.secondary', fontSize: 13, '& summary': { cursor: 'pointer', py: 1 }, '& ol': { maxHeight: 240, overflowY: 'auto', pl: 3 }, '& button': { color: 'text.primary', background: 'transparent', border: 0, textAlign: 'left', cursor: 'pointer', py: 1, px: 1, overflowWrap: 'anywhere' }, '& button:hover': { textDecoration: 'underline' } }}>
+       <summary>Browse ledger entries</summary>
+       {!view ? <p>Loading ledger entries…</p> : view.clusters.length === 0 ? <p>No ledger entries available.</p> : <ol>
         {[...view.clusters].sort((a, b) => a.scope.localeCompare(b.scope)).map(cluster => <li key={cluster.id}><button type="button" onClick={() => view.level === 2 ? setSelected(cluster) : void selectCluster(cluster)}>{cluster.label} · {cluster.scope}</button></li>)}
       </ol>}
     </Box>
-    {!publicGraphOnly && <Box component="section" className="activity-queue" aria-label="Activity queue" sx={{ bgcolor: 'background.paper', color: 'text.primary', borderColor: 'divider' }}>
-      <Box className="activity-queue-heading"><Box><span className="activity-queue-kicker">THE LEDGER IN MOTION</span><h3>Recent activity</h3></Box><span className="activity-queue-count">{radarEvents.length} {radarEvents.length === 1 ? 'event' : 'events'}</span></Box>
-      {radarEvents.length === 0 ? <p className="activity-queue-empty">No recent activity</p> : <ol aria-label="Recent activity" className="activity-queue-list">
-        {radarEvents.map((event, index) => <li key={event.id} className="activity-queue-item">
-          <span className="activity-queue-marker" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
-          <span className="activity-queue-detail"><span className="activity-queue-action">{event.event_type === 'memory_access' ? event.payload.action === 'query_result' ? 'Query result' : event.payload.action === 'explicit_read' ? 'Explicit read' : 'Memory access' : readableActivityType(event.event_type)}</span><span className="activity-queue-path">{activityTarget(event)}</span>{activityScope(event) && <span className="activity-queue-scope">{activityScope(event)}</span>}</span>
-          <time dateTime={event.created_at}>{relativeActivityTime(event.created_at)}</time>
-        </li>)}
-      </ol>}
-    </Box>}
-
     {/* Node detail drawer */}
-    <Drawer anchor={small ? 'bottom' : 'right'} open={Boolean(selected)} onClose={() => setSelected(null)} PaperProps={{ sx: { p: 3, width: small ? '100%' : 360, background: 'rgba(12, 18, 24, .92)', backdropFilter: 'blur(15px)', borderLeft: small ? 0 : '1px solid rgba(106, 137, 156, .2)' } }}>
+    <Drawer anchor={small ? 'bottom' : 'right'} open={Boolean(selected)} onClose={() => setSelected(null)} PaperProps={{ sx: { p: 3, width: small ? '100%' : 360, maxHeight: small ? '70vh' : '100%', bgcolor: 'background.paper', borderLeft: small ? 0 : 1, borderTop: small ? 1 : 0, borderColor: 'divider' } }}>
       {selected && <Box component="section" aria-label="Selected chart feature">
         <Stack direction="row" justifyContent="space-between" alignItems="start">
           <Box>
@@ -780,7 +852,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
         </Stack>
         <Typography sx={{ mt: 2 }} color="text.secondary">{selected.member_count} {selected.member_count === 1 ? 'note' : 'notes'} in this bearing.</Typography>
         <Typography variant="body2" sx={{ mt: 1, fontFamily: '"IBM Plex Mono", monospace', overflowWrap: 'anywhere', color: 'text.secondary' }}>{selected.scope}</Typography>
-        {view?.level !== 2 && <Button fullWidth sx={{ mt: 3, color: '#0b1117', background: '#e6bf69', fontWeight: 600, '&:hover': { background: '#d4ad55' } }} variant="contained" onClick={() => selectCluster(selected)}>Enter archive</Button>}
+        {view?.level !== 2 && <Button fullWidth sx={{ mt: 3, fontWeight: 600 }} variant="contained" onClick={() => selectCluster(selected)}>Enter archive</Button>}
       </Box>}
     </Drawer>
   </Box>
