@@ -19,10 +19,24 @@ automatically expands search results or related paths.
 
 ## Query feedback
 
-When querying, pass `active_project` as a vault-relative POSIX path when possible.
+When querying, pass `active_project` as the canonical project folder path in the
+vault (for example, `AI/Projects/harbor-ledger-memory`), not a repository
+checkout, branch, or worktree folder. Branch/worktree names describe a work
+stream, not project identity, and using them can bias retrieval toward an
+unrelated project. Prefer an explicit project identity or canonical project
+index; use repository metadata only to confirm it. If the canonical project is
+unclear, omit `active_project` rather than guessing.
+
 Absolute paths inside the configured vault are normalized; external absolute
-paths are reduced to their final directory name. Empty or malformed hints are
-ignored.
+paths are reduced to their final directory name, so do not pass an external
+checkout path as a project hint. Empty or malformed hints are ignored.
+
+For feedback, judge each returned note against the actual task and canonical
+project, not its branch/worktree-looking folder name alone. If a note appears
+to belong to another project or the identity is uncertain, do not mark it
+relevant merely because its folder matches the current branch; leave it
+unselected or flag the ambiguity for review. Do not merge or rename project
+records based on a similarity guess.
 
 Retain the `trace_id` returned by `query`. Use `feedback` with
 `relevant_paths` and/or `irrelevant_paths` to submit judgments for selected,
