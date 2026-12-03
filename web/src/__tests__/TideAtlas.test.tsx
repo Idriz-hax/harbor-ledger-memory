@@ -44,9 +44,32 @@ describe('TideAtlas controls and viewport', () => {
     render(<TideAtlas events={[]} />)
     const styles = (cytoscapeMock.current as unknown as { styleList: Array<{ selector: string; style: Record<string, unknown> }> }).styleList
     const node = styles.find(rule => rule.selector === 'node')?.style
+    expect(node?.['font-size']).toBe('9')
     expect(node?.['text-opacity']).toBeGreaterThan(0)
     expect(node?.['text-opacity']).toBeLessThan(1)
     expect(node?.['min-zoomed-font-size']).toBeGreaterThan(0)
+  })
+  it('uses supported underlay styles for traversal highlights', () => {
+    mockAtlas([view(2, null)])
+    render(<TideAtlas events={[]} />)
+    const styles = (cytoscapeMock.current as unknown as { styleList: Array<{ selector: string; style: Record<string, unknown> }> }).styleList
+    const read = styles.find(rule => rule.selector === 'node.traversal-read')?.style
+    const pulse = styles.find(rule => rule.selector === 'node.traversal-pulse')?.style
+    expect(read).toMatchObject({ 'underlay-color': '#62e8f2', 'underlay-opacity': 0.72, 'underlay-padding': 16 })
+    expect(pulse).toMatchObject({ 'underlay-padding': 28, 'underlay-opacity': 1 })
+    expect(styles.flatMap(rule => Object.keys(rule.style)).some(property => property.startsWith('shadow-'))).toBe(false)
+  })
+  it('uses larger node labels on mobile without rebuilding the graph', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width:700px)', media: query, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    mockAtlas([view(2, null)])
+    render(<TideAtlas events={[]} />)
+    await waitFor(() => {
+      const styles = (cytoscapeMock.current as unknown as { styleList: Array<{ selector: string; style: Record<string, unknown> }> }).styleList
+      const node = styles.find(rule => rule.selector === 'node')?.style
+      expect(node?.['font-size']).toBe('16')
+      expect(node?.['min-zoomed-font-size']).toBe(6)
+    })
+    expect(cytoscapeMock.createCalls).toBe(1)
   })
   it('keeps reconnect and rescan controls without redundant header status chips', async () => {
     vi.stubGlobal('EventSource', MockTraversalEventSource)
@@ -69,7 +92,23 @@ describe('TideAtlas controls and viewport', () => {
     expect(screen.getByRole('region', { name: 'Memory chart workspace' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Zoom in' }).closest('.atlas-controls')).toBeInTheDocument()
     expect(document.querySelector('.atlas-legend')).toBeInTheDocument()
-    expect(screen.getByText('Recent activity · 0 shown of 0')).toBeInTheDocument()
+    expect(screen.queryByText('No recent activity')).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: /No notes to display/ })).not.toBeInTheDocument()
+  })
+
+  it('shows accessible on-chart guidance for a successfully loaded empty graph', async () => {
+    mockAtlas([view(2, null, [])])
+    render(<TideAtlas events={[]} />)
+    expect(await screen.findByRole('status')).toHaveTextContent('No notes to display. Browse ledger entries or rescan.')
+    expect(screen.getByRole('heading', { level: 2, name: 'No notes to display. Browse ledger entries or rescan.' })).toBeInTheDocument()
+  })
+
+  it('omits rescan guidance when the public graph hides rescan', async () => {
+    mockAtlas([view(2, null, [])])
+    render(<TideAtlas events={[]} publicGraphOnly />)
+    expect(await screen.findByRole('status')).toHaveTextContent('No notes to display. Browse ledger entries.')
+    expect(screen.getByRole('heading', { level: 2, name: 'No notes to display. Browse ledger entries.' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Rescan' })).not.toBeInTheDocument()
   })
 
   it('shows live activity while a traversal trace is draining', async () => {
@@ -476,7 +515,7 @@ describe('TideAtlas controls and viewport', () => {
     const user = userEvent.setup()
     const fetchMock = mockAtlas([view(1, null, [cluster('archive', 'AI/Knowledge', 'Knowledge')]), view(2, 'AI/Knowledge', [cluster('note', 'AI/Knowledge/Note.md', 'Note')])])
     render(<TideAtlas events={[]} />)
-    const summary = await screen.findByText('Browse map features')
+    const summary = await screen.findByText('Browse ledger entries')
     await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('archive'))
     expect(summary.parentElement).not.toHaveAttribute('open')
     await user.tab()
@@ -497,7 +536,7 @@ describe('TideAtlas controls and viewport', () => {
     ]} />)
     await waitFor(() => expect(cytoscapeMock.classesFor('two')).toContain('activity-glow'))
     expect(cytoscapeMock.classesFor('one')).not.toContain('activity-glow')
-    const summary = screen.getByText('Browse map features')
+    const summary = screen.getByText('Browse ledger entries')
     summary.focus()
     await user.keyboard('{Enter}{Tab}')
     expect(screen.getByRole('button', { name: /One/ })).toHaveFocus()
@@ -571,32 +610,31 @@ describe('TideAtlas controls and viewport', () => {
     expect(cytoscapeMock.positionFor('harbor')).not.toEqual({ x: 999, y: 999 })
   })
 
-  it('renders ordered memory access details without query text or note contents', async () => {
+  it('shows only the newest memory action without query text or note contents', async () => {
     const createdAt = new Date(Date.now() - 65_000).toISOString()
     mockAtlas([view(2, null)])
     render(<TideAtlas events={[
       { id: 4, event_type: 'memory_access', created_at: createdAt, payload: { path: 'AI/Notes/Harbor.md', action: 'query_result', scope_kind: 'token', scope_id: 'secret-token-name', query: 'private query', content: 'private content' } },
       { id: 5, event_type: 'memory_access', created_at: new Date().toISOString(), payload: { path: 'AI/Notes/Other.md', action: 'explicit_read', scope_kind: 'agent', scope_id: 'private-agent-principal' } },
     ]} />)
-    const queue = screen.getByRole('list', { name: 'Recent activity' })
-    expect(queue.firstElementChild).toHaveTextContent('Explicit read')
-    expect(screen.getByText('Query result')).toBeInTheDocument()
-    expect(screen.getByText('AI/Notes/Harbor.md')).toBeInTheDocument()
-    expect(screen.getByText('Recent activity · 2 shown of 2')).toBeInTheDocument()
+    expect(screen.getByText('Explicit read')).toBeInTheDocument()
+    expect(screen.getByText('AI/Notes/Other.md')).toBeInTheDocument()
+    expect(screen.queryByText('Query result')).not.toBeInTheDocument()
+    expect(screen.queryByText('AI/Notes/Harbor.md')).not.toBeInTheDocument()
+    expect(screen.queryByText('Recent activity ·')).not.toBeInTheDocument()
     expect(screen.queryByText('private query')).not.toBeInTheDocument()
     expect(screen.queryByText('private content')).not.toBeInTheDocument()
     expect(screen.getByText('Agent')).toBeInTheDocument()
-    expect(screen.getByText('Token')).toBeInTheDocument()
-    expect(queue).not.toHaveTextContent('secret-token-name')
-    expect(queue).not.toHaveTextContent('private-agent-principal')
+    expect(screen.queryByText('Token')).not.toBeInTheDocument()
+    expect(screen.queryByText('secret-token-name')).not.toBeInTheDocument()
+    expect(screen.queryByText('private-agent-principal')).not.toBeInTheDocument()
 
     const empty = render(<TideAtlas events={[]} />)
-    expect(screen.getByText('Recent activity · 0 shown of 0')).toBeInTheDocument()
-    expect(empty.container.querySelector('.activity-queue-empty')).toHaveTextContent('No activity yet.')
+    expect(empty.container.querySelector('.activity-queue-empty')).toHaveTextContent('No recent activity')
     empty.unmount()
   })
 
-  it('shows at most five retained memory accesses newest first and counts only those shown', () => {
+  it('does not render recent-activity disclosure or older actions', () => {
     mockAtlas([view(2, null)])
     const events = Array.from({ length: 20 }, (_, index) => ({
       id: index + 1,
@@ -607,12 +645,13 @@ describe('TideAtlas controls and viewport', () => {
 
     render(<TideAtlas events={events} />)
 
-    const disclosure = screen.getByText('Recent activity · 5 shown of 20').closest('details')!
-    expect(disclosure).not.toHaveAttribute('open')
-    fireEvent.click(screen.getByText('Recent activity · 5 shown of 20'))
-    const rows = screen.getByRole('list', { name: 'Recent activity' }).children
-    expect(rows).toHaveLength(5)
-    Array.from(rows).forEach((row, index) => expect(row).toHaveTextContent(`note-${20 - index}.md`))
+    expect(document.querySelector('details.activity-queue')).not.toBeInTheDocument()
+    const dock = document.querySelector('.atlas-bottom-dock')
+    expect(dock?.querySelector('.atlas-legend')).not.toBeNull()
+    expect(dock?.querySelector('.activity-queue')).not.toBeNull()
+    expect(document.querySelector('.activity-queue')?.compareDocumentPosition(document.querySelector('.atlas-legend')!)).toBe(Node.DOCUMENT_POSITION_PRECEDING)
+    expect(screen.getByText('note-20.md')).toBeInTheDocument()
+    expect(screen.queryByText('note-19.md')).not.toBeInTheDocument()
   })
 
   it('excludes unrelated events from the queue and graph highlight', async () => {
@@ -621,8 +660,7 @@ describe('TideAtlas controls and viewport', () => {
       { id: 1, event_type: 'memory_access', created_at: new Date().toISOString(), payload: { path: 'AI/One.md', action: 'explicit_read' } },
       { id: 2, event_type: 'vault.create', created_at: new Date().toISOString(), payload: { path: 'AI/Two.md' } },
     ]} />)
-    expect(screen.getByRole('list', { name: 'Recent activity' }).children).toHaveLength(1)
-    expect(screen.getByText('Recent activity · 1 shown of 1')).toBeInTheDocument()
+    expect(screen.getByText('AI/One.md')).toBeInTheDocument()
     expect(screen.queryByText('Vault Create')).not.toBeInTheDocument()
     await waitFor(() => expect(cytoscapeMock.classesFor('one')).toContain('activity-glow'))
     expect(cytoscapeMock.classesFor('two')).not.toContain('activity-glow')

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App, Approvals, Settings } from '../main'
 import type { WriteProposal } from '../main'
@@ -46,6 +46,7 @@ const { readFileSync } = (await import(fsSpecifier)) as { readFileSync: (path: s
 /* vitest runs with the package root as cwd; read the real stylesheet (a ?raw
    import is stubbed to '' because vitest disables CSS processing by default). */
 const css = readFileSync(`${process.cwd()}/src/styles.css`, 'utf8')
+const normalizedCss = css.replace(/\s+/g, ' ')
 
 /* Queue of GET /api/v1/writes bodies; the last entry repeats for later calls. */
 function mockWrites(lists: unknown[], options: { getWrites?: Failure; getActivity?: Failure; postWrites?: Failure; postFailures?: Record<number, Failure>; events?: unknown[] } = {}) {
@@ -147,9 +148,11 @@ describe('Settings · vault writes', () => {
       return { ok: true, json: async () => ({}) } as Response
     })
     vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
     render(<Settings />)
+    await user.click(screen.getByRole('button', { name: 'Health' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('status offline')
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Retry trust status' }))
+    await user.click(screen.getByRole('button', { name: 'Retry trust status' }))
     await waitFor(() => expect(calls).toBe(2))
     expect(screen.queryByText('Loading trust status…')).toBeNull()
   })
@@ -161,20 +164,49 @@ describe('Settings · vault writes', () => {
     expect(screen.queryByRole('button', { name: /save folder settings/i })).toBeNull()
   })
 
-  it('renders pending proposals with a server diff and base metadata', async () => {
+  it('keeps the folder proposal action visibly labeled and keyboard reachable', async () => {
+    mockWrites([{ proposals: [] }])
+    render(<Settings />)
+    const createFolder = await screen.findByRole('button', { name: 'Create folder proposal' })
+    const user = userEvent.setup()
+    for (let i = 0; i < 20 && document.activeElement !== createFolder; i++) await user.tab()
+    expect(createFolder).toHaveFocus()
+    expect(createFolder).toHaveTextContent('Create folder')
+    expect(getComputedStyle(createFolder).minHeight).toBe('44px')
+  })
+
+  it('keeps the selected request and decision controls prominent with metadata available on demand', async () => {
     mockWrites([{ proposals: [pendingProposal] }])
     render(<Approvals />)
     const card = await screen.findByRole('article', { name: 'write proposal for AI/new.md' })
-    expect(within(card).getByText('Pending')).toBeTruthy()
-    expect(within(card).getByText('create')).toBeTruthy()
-    expect(within(card).getByText('propose-write')).toBeTruthy()
+    expect(within(card).getByText(/create · requested/)).toBeTruthy()
     expect(within(card).getByRole('region', { name: 'Proposal diff for AI/new.md' })).toHaveTextContent('+++ b/AI/new.md')
+    const requestDetails = within(card).getByText('Request details').closest('details')
+    expect(requestDetails).not.toHaveAttribute('open')
+    await userEvent.setup().click(within(card).getByText('Request details'))
+    expect(within(card).getByText('Access: propose-write')).toBeTruthy()
+    expect(within(card).getByText('Base hash: abc123')).toBeTruthy()
     expect(within(card).getByText('Base hash: abc123')).toBeTruthy()
     expect(within(card).getByText('Base status: current')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Approve AI/new.md' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Reject AI/new.md' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Approve AI/new.md' })).toHaveClass('write-btn')
-    expect(screen.getByRole('button', { name: 'Reject AI/new.md' })).toHaveClass('write-btn')
+    expect(screen.getByRole('button', { name: 'Deny AI/new.md' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Approve AI/new.md' })).toHaveClass('write-btn', 'MuiButton-root')
+    expect(screen.getByRole('button', { name: 'Deny AI/new.md' })).toHaveClass('write-btn', 'MuiButton-root')
+    expect(getComputedStyle(screen.getByRole('button', { name: 'Approve AI/new.md' })).minHeight).toBe('44px')
+    expect(getComputedStyle(screen.getByRole('button', { name: 'Deny AI/new.md' })).minHeight).toBe('44px')
+    expect(screen.getByRole('toolbar', { name: 'Proposal actions for AI/new.md' })).toBeInTheDocument()
+  })
+
+  it('selects a proposal in the queue and shows its matching diff and actions', async () => {
+    mockWrites([{ proposals: [pendingProposal, { ...pendingProposal, id: 8, path: 'AI/other.md', diff: '+++ b/AI/other.md' }] }])
+    render(<Approvals />)
+    const approvals = screen.getByRole('region', { name: 'Pending requests' })
+    const otherRequest = await within(approvals).findByRole('button', { name: /AI\/other\.md/ })
+    await userEvent.setup().click(otherRequest)
+    expect(otherRequest).toHaveAttribute('aria-current', 'true')
+    expect(await screen.findByRole('region', { name: 'Proposal diff for AI/other.md' })).toHaveTextContent('+++ b/AI/other.md')
+    expect(screen.getByRole('button', { name: 'Approve AI/other.md' })).toBeInTheDocument()
+    expect(within(document.querySelector('.approvals-intro') as HTMLElement).getByRole('button', { name: 'Approve all (2)' })).toBeInTheDocument()
   })
 
   it('approves a pending proposal, then refreshes pending and audit lists', async () => {
@@ -195,16 +227,16 @@ describe('Settings · vault writes', () => {
     const { calls } = mockWrites([{ proposals: [pendingProposal] }, { proposals: [rejected] }])
     render(<Approvals />)
     const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: 'Reject AI/new.md' }))
+    await user.click(await screen.findByRole('button', { name: 'Deny AI/new.md' }))
     await waitFor(() => expect(calls.some(c => c.url === '/api/v1/writes/7/reject' && c.method === 'POST')).toBe(true))
     await screen.findByText('All caught up. Nothing needs review.')
-    expect(screen.queryByRole('button', { name: 'Reject AI/new.md' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Deny AI/new.md' })).toBeNull()
     await waitFor(() => expect(writesGets(calls).length).toBe(2))
   })
 
   it('renders safe mutation activity and omits arbitrary payloads', async () => {
     mockWrites([{ proposals: [] }], { events: [{ id: 8, event_type: 'vault.mutation.failed', created_at: minutesAgo(12), payload: { path: 'AI/failed.md', status: 'failed', failure_reason: 'secret failure' } }, { id: 9, event_type: 'query', created_at: minutesAgo(1), payload: { query: 'secret query' } }] })
-    render(<Settings />)
+    render(<Settings history />)
     expect(await screen.findByText(/AI\/failed.md/)).toBeTruthy()
     expect(screen.getByText(/Actor unavailable/)).toBeTruthy()
     expect(screen.queryByText(/secret failure|secret query/)).toBeNull()
@@ -221,18 +253,19 @@ describe('Settings · vault writes', () => {
       }
       return Promise.resolve({ ok: true, json: async () => ({}) } as Response)
     }))
-    render(<Settings />)
+    const user = userEvent.setup()
+    render(<Settings history />)
     expect(screen.getByText('Loading activity…')).toHaveAttribute('role', 'status')
     resolveActivity({ ok: false, status: 503, text: async () => 'offline' } as Response)
     expect(await screen.findByText(/Activity unavailable/)).toBeTruthy()
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Retry' }))
+    await user.click(screen.getByRole('button', { name: 'Retry activity' }))
     expect(await screen.findByText('No activity yet.')).toBeTruthy()
     expect(requests).toBe(2)
   })
 
   it('uses neutral audit wording when a folder proposal is rejected', async () => {
     mockWrites([{ proposals: [] }], { events: [{ id: 10, event_type: 'vault.mutation.rejected', created_at: minutesAgo(3), payload: { path: 'AI/Rejected', status: 'rejected' } }] })
-    render(<Settings />)
+    render(<Settings history />)
 
     expect(await screen.findByText(/AI\/Rejected/)).toBeTruthy()
     expect(screen.getByText('Write rejected')).toBeTruthy()
@@ -253,7 +286,7 @@ describe('Settings · vault writes', () => {
     const user = userEvent.setup()
 
     await user.type(await screen.findByLabelText('New folder path'), 'AI/Inbox')
-    await user.click(screen.getByRole('button', { name: 'Create folder' }))
+    await user.click(screen.getByRole('button', { name: 'Create folder proposal' }))
 
     await waitFor(() => expect(calls).toContainEqual({ url: '/api/v1/writes', method: 'POST' }))
     expect(JSON.parse(String(fetchMock.mock.calls.find(([, init]) => init?.method === 'POST' && String(init.body).includes('mkdir'))?.[1]?.body))).toEqual({ path: 'AI/Inbox', content: '', operation: 'mkdir' })
@@ -266,11 +299,11 @@ describe('Settings · vault writes', () => {
     const user = userEvent.setup()
     const input = await screen.findByLabelText('New folder path')
     await user.type(input, 'AI/Private')
-    await user.click(screen.getByRole('button', { name: 'Create folder' }))
+    await user.click(screen.getByRole('button', { name: 'Create folder proposal' }))
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('folder proposals are not allowed')
-    expect(screen.getByRole('button', { name: 'Create folder' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Create folder proposal' })).toBeEnabled()
   })
 
   it('shows an error state with retry when the writes API fails', async () => {
@@ -279,7 +312,7 @@ describe('Settings · vault writes', () => {
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('vault is unavailable')
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: 'retry' }))
+    await user.click(screen.getByRole('button', { name: 'Retry pending changes' }))
     await waitFor(() => expect(writesGets(calls).length).toBe(2))
   })
 
@@ -291,7 +324,7 @@ describe('Settings · vault writes', () => {
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('already applied')
     const approve = screen.getByRole('button', { name: 'Approve AI/new.md' }) as HTMLButtonElement
-    const reject = screen.getByRole('button', { name: 'Reject AI/new.md' }) as HTMLButtonElement
+    const reject = screen.getByRole('button', { name: 'Deny AI/new.md' }) as HTMLButtonElement
     expect(approve.disabled).toBe(false)
     expect(reject.disabled).toBe(false)
   })
@@ -300,8 +333,8 @@ describe('Settings · vault writes', () => {
     mockWrites([{ proposals: [pendingProposal] }], { postWrites: { status: 400, text: 'proposal 7 is no longer pending' } })
     render(<ToastProvider><Approvals /></ToastProvider>)
     const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: 'Reject AI/new.md' }))
-    expect(await screen.findByText('Proposal rejection failed')).toBeTruthy()
+    await user.click(await screen.findByRole('button', { name: 'Deny AI/new.md' }))
+    expect(await screen.findByText('Proposal denial failed')).toBeTruthy()
     expect(await screen.findByText(/no longer pending/)).toBeTruthy()
   })
 
@@ -389,10 +422,10 @@ describe('Settings · vault writes', () => {
     /* The POST response moved the proposal into the audit: no stale action can
        fire again, and the resolved state is clear. */
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Approve AI/new.md' })).toBeNull())
-    expect(screen.queryByRole('button', { name: 'Reject AI/new.md' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Deny AI/new.md' })).toBeNull()
     expect(screen.getByText('All caught up. Nothing needs review.')).toBeTruthy()
     /* The stale note's retry re-fetches the list… */
-    await user.click(within(bar as HTMLElement).getByRole('button', { name: 'retry' }))
+    await user.click(within(bar as HTMLElement).getByRole('button', { name: 'Retry pending changes' }))
     await waitFor(() => expect(refreshGets).toBe(3))
     /* …and a stale snapshot must not reintroduce the pending card or duplicate UI. */
     await waitFor(() => expect(screen.queryByText(/live update failed/)).toBeNull())
@@ -400,53 +433,50 @@ describe('Settings · vault writes', () => {
     expect(screen.queryByText('applied')).toBeNull()
   })
 
-  it('renders the proposal queue with footer metadata and no audit controls', async () => {
+  it('renders the proposal queue with decision controls and no audit controls', async () => {
     mockWrites([{ proposals: [pendingProposal] }])
     const { container } = render(<Approvals />)
     await screen.findByRole('article', { name: 'write proposal for AI/new.md' })
     expect(screen.queryByLabelText('New folder path')).toBeNull()
-    const layout = container.querySelector('.writes-layout')
-    expect(layout).toBeTruthy()
-    expect(layout?.querySelectorAll('.writes-panel').length).toBe(1)
+    const section = container.querySelector('.writes-section')
+    expect(section).toBeTruthy()
+    expect(section?.querySelectorAll('.writes-panel').length).toBe(1)
     expect(container.querySelector('.audit-region')).toBeNull()
-    const footer = container.querySelector('.write-card-foot')
-    expect(footer?.querySelector('time')).toBeTruthy()
-    expect(footer?.querySelectorAll('.write-actions button').length).toBe(2)
+    const card = container.querySelector('.write-card')
+    expect(card?.querySelector('.write-card-head')?.textContent).toContain('requested')
+    expect(card?.querySelectorAll('.write-actions button').length).toBe(2)
   })
 
-  it('renders a compact activity preview in Settings', async () => {
+  it('keeps activity history in its own view instead of Settings', async () => {
     const audit = Array.from({ length: 11 }, (_, index) => ({
       id: 100 + index,
       event_type: 'vault.mutation.applied',
       payload: { path: `AI/audit-${index}.md` },
       created_at: minutesAgo(index + 1),
     }))
-    mockWrites([{ proposals: [] }], { events: audit })
-    const { container } = render(<Settings />)
-    await screen.findByText(/AI\/audit-0.md/)
-    const workspace = container.querySelector('.settings-workspace-layout')
-    expect(workspace).toHaveAttribute('data-layout', 'quiet-split')
-    expect(workspace?.querySelector('.tokens-section')).toBeTruthy()
-    expect(container.querySelector('.write-proposals-region')).toBeNull()
-    expect(container.querySelector('.audit-region')).toBeTruthy()
-    expect(container.querySelectorAll('.audit-row')).toHaveLength(5)
-    expect(screen.getByRole('button', { name: 'View all activity' })).toBeTruthy()
+    const { calls } = mockWrites([{ proposals: [] }], { events: audit })
+    render(<Settings />)
+    const navigation = screen.getByRole('group', { name: 'Settings sections' })
+    expect(within(navigation).getAllByRole('button').map(button => button.textContent)).toEqual(['Access', 'Memory', 'Health'])
+    expect(screen.queryByRole('button', { name: 'Activity' })).not.toBeInTheDocument()
+    expect(calls.some(call => call.url.startsWith('/api/v1/activity'))).toBe(false)
   })
 
   it('collapses the writes layout and stacks card actions at narrow widths', () => {
-    const media900 = css.slice(css.indexOf('@media (max-width: 900px)'), css.indexOf('@media (max-width: 700px)'))
-    const media700 = css.slice(css.indexOf('@media (max-width: 700px)'), css.indexOf('@media (prefers-reduced-motion'))
-    expect(media900).toContain('.writes-layout { grid-template-columns: 1fr; }')
+    const media700 = normalizedCss.slice(normalizedCss.indexOf('@media (max-width: 700px)'), normalizedCss.indexOf('@media (prefers-reduced-motion'))
     expect(media700).toContain('.write-card-foot, .activity-history-heading { align-items: flex-start; flex-direction: column')
     expect(media700).toContain('.write-actions .write-btn { flex: 1; min-height: 44px; }')
     expect(media700).toContain('.write-actions .write-action-error { width: 100%; }')
   })
 
-  it('keeps the shell full-width and keyboard-visible on compact screens', () => {
-    const compact = css.slice(css.indexOf('@media (max-width: 700px)'))
-    expect(compact).toContain('.workspace-frame { display: flex; flex-direction: column; overflow-x: hidden; }')
-    expect(compact).toContain('.app-sidebar { position: static; display: flex')
-    expect(compact).toContain('.app-primary-nav ul { display: grid')
+  it('keeps utility navigation overlayed on compact screens and keyboard-visible', () => {
+    const compact = normalizedCss.slice(normalizedCss.indexOf('@media (max-width: 700px)'))
+    expect(compact).toContain('.app-primary-nav { top: 8px; left: 50%; right: auto;')
+    expect(compact).toContain('.atlas-controls { top: 70px !important; right: 8px !important;')
+    expect(compact).toContain('.atlas-readout { top: 122px; right: 8px; bottom: auto; transform: none; max-width: calc(54vw - 24px);')
+    expect(compact).toContain('@media (max-width: 360px) { .atlas-readout { top: calc(122px + 30vh + 8px);')
+    expect(compact).toContain('.atlas-feature-browser { left: 8px; top: 122px;')
+    expect(compact).toContain('.app-primary-nav .app-nav-link { width: 44px; min-height: 44px; padding: 0; }')
     expect(css).toContain('.MuiButtonBase-root:focus-visible')
     expect(css).toContain('outline: 3px solid')
   })
@@ -463,6 +493,34 @@ describe('Settings · vault writes', () => {
     expect(screen.getByRole('heading', { name: 'Access & safety' })).toBeTruthy()
   })
 
+  it('shows one Settings section at a time without refetching when navigating', async () => {
+    const { calls } = mockWrites([{ proposals: [] }], { events: [
+      { id: 1, event_type: 'vault.mutation.applied', created_at: minutesAgo(1), payload: { path: 'AI/example.md' } },
+    ] })
+    const user = userEvent.setup()
+    const { container } = render(<Settings />)
+    await screen.findByText('Tokens')
+    const navigation = screen.getByRole('group', { name: 'Settings sections' })
+    expect(within(navigation).getByRole('button', { name: 'Access' })).toHaveAttribute('aria-pressed', 'true')
+    expect(container.querySelector('.access-settings-panel')).not.toHaveAttribute('hidden')
+    expect(screen.queryByRole('heading', { name: 'Memory state' })).not.toBeInTheDocument()
+    await user.type(screen.getByRole('textbox', { name: 'New folder path' }), 'AI/inbox')
+    const initialFetchCount = calls.length
+
+    await user.click(within(navigation).getByRole('button', { name: 'Memory' }))
+    const memoryPanel = container.querySelector('.memory-settings-panel') as HTMLElement
+    expect(await within(memoryPanel).findByRole('heading', { name: 'Recall state' })).toBeInTheDocument()
+    expect(container.querySelector('.memory-settings-panel')).not.toHaveAttribute('hidden')
+    expect(container.querySelector('.access-settings-panel')).toHaveAttribute('hidden')
+
+    await user.click(within(navigation).getByRole('button', { name: 'Health' }))
+    expect(await screen.findByRole('heading', { name: 'Trust summary' })).toBeInTheDocument()
+    await user.click(within(navigation).getByRole('button', { name: 'Access' }))
+    expect(screen.getByRole('textbox', { name: 'New folder path' })).toHaveValue('AI/inbox')
+    expect(within(navigation).queryByRole('button', { name: 'Activity' })).toBeNull()
+    expect(calls).toHaveLength(initialFetchCount)
+  })
+
   it('renders the shared page heading through the App shell', async () => {
     mockWrites([{ proposals: [] }])
     vi.stubGlobal('EventSource', class { close() {} addEventListener() {} removeEventListener() {} })
@@ -471,6 +529,35 @@ describe('Settings · vault writes', () => {
     await user.click(await screen.findByRole('button', { name: /Settings/ }))
     expect(screen.getByRole('heading', { name: 'Settings', level: 1 })).toBeTruthy()
     expect(screen.getAllByRole('heading', { name: 'Tokens' })).toHaveLength(1)
+    expect(screen.getByRole('dialog')).toHaveClass('utility-modal')
+    expect(screen.getByRole('dialog').querySelector('.MuiDialogTitle-root')).toBeInTheDocument()
+    expect(screen.getByRole('dialog').querySelector('.MuiDialogContent-root')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Settings', level: 1 })).toHaveClass('utility-modal-title')
+    expect(normalizedCss).toContain('.utility-modal .MuiDialogActions-root')
+  })
+
+  it('switches an open utility dialog to fullscreen when the viewport becomes narrow', async () => {
+    vi.stubGlobal('EventSource', class { close() {} addEventListener() {} removeEventListener() {} })
+    let matches = false
+    let onChange: ((event: MediaQueryListEvent) => void) | undefined
+    vi.stubGlobal('matchMedia', vi.fn(() => ({
+      get matches() { return matches },
+      media: '(max-width:700px)',
+      addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => { onChange = listener },
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })))
+    mockWrites([{ proposals: [] }])
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: /Settings/ }))
+    expect(screen.getByRole('dialog')).not.toHaveClass('MuiDialog-paperFullScreen')
+
+    matches = true
+    act(() => onChange?.({ matches, media: '(max-width:700px)' } as MediaQueryListEvent))
+    expect(screen.getByRole('dialog')).toHaveClass('MuiDialog-paperFullScreen')
   })
 
   it('keeps write review controls out of Settings', async () => {
@@ -478,14 +565,14 @@ describe('Settings · vault writes', () => {
     render(<Settings />)
     await screen.findByText('Tokens')
     expect(screen.queryByRole('button', { name: 'Approve AI/new.md' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Reject AI/new.md' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Deny AI/new.md' })).toBeNull()
   })
 
   it('shows redacted activity without token details', async () => {
     mockWrites([{ proposals: [] }], { events: [
       { id: 1, event_type: 'token_created', created_at: '2026-11-18T12:00:00Z', payload: { redacted: true, actor: { name: 'private-actor' }, target: { name: 'private-token' }, path: 'private-path', status: 'private-status' } },
     ] })
-    render(<Settings />)
+    render(<Settings history />)
     expect(await screen.findByText(/Details visible to admin tokens only/)).toBeTruthy()
     expect(screen.queryByText(/private-(actor|token|path|status)/)).toBeNull()
     expect(screen.queryByText(/Actor unavailable/)).toBeNull()
@@ -500,24 +587,32 @@ describe('Settings · vault writes', () => {
     const user = userEvent.setup()
     render(<App />)
     await user.click(await screen.findByRole('button', { name: /Settings/ }))
-    await user.click(await screen.findByRole('button', { name: 'View all activity' }))
-    expect(screen.getByRole('heading', { name: 'Activity history' })).toBeTruthy()
-    expect(screen.queryByRole('heading', { level: 2 })).toBeNull()
-    expect(screen.queryByRole('dialog')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await user.click(screen.getByRole('button', { name: /Activity history/ }))
+    expect(screen.getByRole('dialog', { name: 'Activity history' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Recorded changes', level: 2 })).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Dated activity' })).toHaveClass('MuiStack-root')
+    expect(normalizedCss).not.toMatch(/\.activity-history-screen \.history-masthead\s*\{[^}]*display\s*:\s*none/i)
+    expect(normalizedCss).toMatch(/\.utility-modal \.history-masthead\s*\{[^}]*display:\s*block/i)
+    expect(screen.getByText('CAPTAIN’S LOG / EVENT REGISTER')).toBeVisible()
+    expect(screen.getByRole('dialog', { name: 'Activity history' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Tokens' })).toBeNull()
     expect(await screen.findByText(/AI\/rejected.md/)).toBeTruthy()
-    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expect(screen.getByRole('heading', { name: 'Activity history', level: 1 })).toBeInTheDocument()
     expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(2)
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await user.click(screen.getByRole('button', { name: /Settings/ }))
     expect(await screen.findByRole('heading', { name: 'Tokens' })).toBeTruthy()
   })
 
-  it('places approvals in primary navigation and shows a pending badge', async () => {
+  it('shows three utility destinations and a pending approvals badge', async () => {
     mockWrites([{ proposals: [pendingProposal] }])
     vi.stubGlobal('EventSource', class { close() {} addEventListener() {} removeEventListener() {} })
     render(<App />)
-    await screen.findByRole('button', { name: /Memory Chart/ })
-    expect(screen.getByRole('button', { name: /Memory Chart/ })).toBeTruthy()
+    const navigation = await screen.findByRole('navigation', { name: 'Utility pages' })
+    expect(navigation.querySelectorAll('li')).toHaveLength(3)
     expect(screen.getByRole('button', { name: /Approvals/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: /Settings/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: /Activity history/ })).toBeTruthy()
@@ -532,39 +627,61 @@ describe('Settings · vault writes', () => {
     const user = userEvent.setup()
     render(<App />)
     await user.click(await screen.findByRole('button', { name: /Activity history/ }))
-    expect(screen.getByRole('heading', { name: 'Activity history', level: 1 })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Activity history/ }).getAttribute('aria-current')).toBe('page')
+    expect(screen.getByRole('dialog', { name: 'Activity history' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await user.click(screen.getByRole('button', { name: /Settings/ }))
-    expect(screen.getByRole('heading', { name: 'Settings', level: 1 })).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy()
   })
 
-  it('uses a compact collapsible activity list on Settings and Approvals', async () => {
+  it('requires closing a utility dialog before opening another from the main toolbar', async () => {
+    mockWrites([{ proposals: [] }], { events: [
+      { id: 1, event_type: 'vault.mutation.applied', created_at: '2026-12-02T12:00:00Z', payload: { path: 'AI/harbor.md' } },
+    ] })
+    vi.stubGlobal('EventSource', class { close() {} addEventListener() {} removeEventListener() {} })
+    const user = userEvent.setup()
+    render(<App />)
+
+    await user.click(await screen.findByRole('button', { name: /Settings/ }))
+    const dialog = screen.getByRole('dialog', { name: 'Settings' })
+    expect(within(dialog).queryByRole('navigation', { name: 'Harbor stations' })).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: /^Activity history/ })).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: /^Approvals/ })).toBeNull()
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await user.click(screen.getByRole('button', { name: /Approvals/ }))
+    expect(await screen.findByRole('dialog', { name: 'Approvals' })).not.toBe(dialog)
+  })
+
+  it('requires confirmation before denying every pending proposal', async () => {
+    const second: WriteProposal = { ...pendingProposal, id: 8, path: 'AI/second.md' }
+    const { calls } = mockWrites([{ proposals: [pendingProposal, second] }])
+    render(<Approvals />)
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: /Deny all/ }))
+    expect(screen.getByText('Deny all 2 pending requests? The vault will not be modified.')).toBeInTheDocument()
+    expect(calls.filter(call => call.method === 'POST')).toHaveLength(0)
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(calls.filter(call => call.method === 'POST')).toHaveLength(0)
+
+    await user.click(screen.getByRole('button', { name: /Deny all/ }))
+    await user.click(screen.getByRole('button', { name: 'Confirm deny all' }))
+    await screen.findByText('All caught up. Nothing needs review.')
+    expect(calls).toContainEqual({ url: '/api/v1/writes/7/reject', method: 'POST' })
+    expect(calls).toContainEqual({ url: '/api/v1/writes/8/reject', method: 'POST' })
+    expect(document.querySelector('.writes-bulk-status')).toHaveTextContent('2 of 2 denied')
+  })
+
+  it('shows full activity in the Activity History view', async () => {
     mockWrites([{ proposals: [] }], { events: [
       ...Array.from({ length: 7 }, (_, index) => ({ id: index + 1, event_type: 'vault.mutation.applied', created_at: `2026-11-${String(20 - index).padStart(2, '0')}T12:00:00Z`, payload: { path: `AI/${index}.md` } })),
     ] })
-    const { container } = render(<Settings />)
-    const summary = await screen.findByText('5 of 7 events')
-    expect(summary.closest('details')).not.toHaveProperty('open', true)
-    expect(container.querySelectorAll('.settings-activity .audit-row')).toHaveLength(5)
-  })
-
-  it('keeps approvals activity loading visible while its five-item feed stays collapsed', async () => {
-    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => String(input).startsWith('/api/v1/activity')
-      ? new Promise<Response>(() => {})
-      : Promise.resolve({ ok: true, json: async () => ({ proposals: [] }) } as Response)))
-    const { container } = render(<Approvals />)
-    expect(await screen.findByText('Loading activity…')).toBeTruthy()
-    expect(container.querySelector('.approval-activity')).not.toHaveAttribute('open')
-    expect(container.querySelector('.approval-activity .audit-row')).toBeNull()
-  })
-
-  it('keeps approvals activity retry visible while its feed stays collapsed', async () => {
-    const { fetchMock } = mockWrites([{ proposals: [] }], { getActivity: { status: 503, text: 'offline' } })
-    render(<Approvals />)
-    expect(await screen.findByText(/Activity unavailable — offline/)).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
-    expect(document.querySelector('.approval-activity')).not.toHaveAttribute('open')
-    fetchMock.mockClear()
+    render(<Settings history />)
+    expect(await screen.findByText(/AI\/0\.md/)).toBeInTheDocument()
+    expect(screen.getByText(/AI\/6\.md/)).toBeInTheDocument()
+    expect(document.querySelectorAll('.audit-row')).toHaveLength(7)
   })
 
   it('uses the approved empty approvals message', async () => {
@@ -577,7 +694,7 @@ describe('Settings · vault writes', () => {
     const { calls } = mockWrites([{ proposals: [] }])
     render(<Approvals />)
     await screen.findByText('All caught up. Nothing needs review.')
-    expect(calls.some(call => /\/api\/v1\/(settings|graph|tokens)/.test(call.url))).toBe(false)
+    expect(calls.some(call => /\/api\/v1\/(settings|graph|tokens|activity)/.test(call.url))).toBe(false)
   })
 
   it('uses full workspace width for the approvals view', async () => {
@@ -587,8 +704,12 @@ describe('Settings · vault writes', () => {
     const workspace = container.querySelector('.settings-workspace-layout')
     /* Approvals-only modifier: the Settings split grid must not leave a dead column. */
     expect(workspace).toHaveAttribute('data-layout', 'approvals-full')
-    /* CSS contract: the modifier collapses the split grid to a single column. */
-    expect(css).toContain('.settings-workspace-layout[data-layout="approvals-full"] { grid-template-columns: 1fr; }')
+    expect(workspace?.querySelector('.writes-section')).toHaveClass('MuiGrid-root')
+    expect(workspace?.querySelector('.approval-context')).toBeNull()
+    expect(screen.queryByText(/Recent activity/)).toBeNull()
+    expect(screen.getByRole('navigation', { name: 'Pending proposal queue' })).toBeInTheDocument()
+    expect(workspace?.querySelector('.write-card')).toHaveClass('MuiCard-root')
+    expect(workspace?.querySelector('.write-card .MuiCardContent-root')).toBeInTheDocument()
   })
 
   it('approves every current pending proposal through the per-proposal route', async () => {
