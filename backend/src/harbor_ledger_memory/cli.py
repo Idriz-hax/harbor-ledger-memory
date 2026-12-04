@@ -1028,7 +1028,8 @@ def watch(
     settings = _load_settings()
     boundary = VaultBoundary(settings)
     service = VaultWatchService(
-        boundary, ScanService.from_settings(settings), debounce_seconds=debounce
+        boundary, ScanService.from_settings(settings), debounce_seconds=debounce,
+        min_scan_interval_seconds=settings.min_scan_interval_seconds,
     )
     service.start()
     typer.echo("watching admitted vault Markdown files; press Ctrl-C to stop")

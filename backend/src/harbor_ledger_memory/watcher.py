@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import logging
 import threading
@@ -96,6 +97,7 @@ class VaultWatchService:
         if callable(set_live_traversal):
             set_live_traversal(self._live_traversal)
         self._pending: dict[str, float] = {}
+        self._content_hashes: dict[str, str | None] = {}
         self._retry_counts: dict[str, int] = {}
         self._diagnostics: list[WatchDiagnostic] = []
         self._lock = threading.RLock()
@@ -160,7 +162,16 @@ class VaultWatchService:
             identity = self.boundary.vault_relative_path(candidate).as_posix()
         except (OSError, RuntimeError, ValueError, VaultPathError):
             return
+        try:
+            content_hash = _content_hash(candidate)
+        except OSError:
+            content_hash = None
         with self._lock:
+            if (
+                identity in self._content_hashes
+                and self._content_hashes[identity] == content_hash
+            ):
+                return
             # A repeated event extends the quiet period but remains one scan.
             self._pending[identity] = time.monotonic()
 
@@ -202,6 +213,19 @@ class VaultWatchService:
             return None
 
         with self._lock:
+            for path in pending:
+                if path:
+                    if result.content_hashes and path in result.content_hashes:
+                        self._content_hashes[path] = result.content_hashes[path]
+                    else:
+                        try:
+                            self._content_hashes[path] = _content_hash(
+                                self.boundary.index_root.joinpath(*Path(path).parts)
+                            )
+                        except OSError:
+                            self._content_hashes[path] = None
+            if "" in pending:
+                self._content_hashes.update(result.content_hashes or {})
             transient_diagnostics = tuple(
                 diagnostic
                 for diagnostic in result.diagnostics
@@ -312,6 +336,13 @@ def _is_temporary(path: Path) -> bool:
         or name.endswith(("~", ".swp", ".swo", ".swx", ".tmp", ".temp"))
         or name.startswith(".")
     )
+
+
+def _content_hash(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
 
 
 __all__ = ["VaultWatchService", "WatchDiagnostic"]

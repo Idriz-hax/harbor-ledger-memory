@@ -733,6 +733,7 @@ def create_app(
                             watcher = VaultWatchService(
                                 scanner.boundary,
                                 scanner,
+                                min_scan_interval_seconds=settings.min_scan_interval_seconds,
                                 reconciliation_wakeup=embedding_wakeup,
                             )
                             watcher.start()

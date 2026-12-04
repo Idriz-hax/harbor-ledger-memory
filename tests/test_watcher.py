@@ -1,14 +1,17 @@
 """Temporary-fixture tests for defensive watcher coalescing."""
 
+import hashlib
+import time
 from pathlib import Path
 from threading import Event, Thread
-import time
 
 from harbor_ledger_memory.config import FolderRule, Settings
 from harbor_ledger_memory.services.live_traversal import LiveTraversalPublisher
-from harbor_ledger_memory.services.scan import ScanResult
-from harbor_ledger_memory.services.scan import ScanDiagnostic
-from harbor_ledger_memory.services.scan import FullScanRequired
+from harbor_ledger_memory.services.scan import (
+    FullScanRequired,
+    ScanDiagnostic,
+    ScanResult,
+)
 from harbor_ledger_memory.vault.boundary import VaultBoundary
 from harbor_ledger_memory.watcher import VaultWatchService
 
@@ -54,6 +57,56 @@ def test_watcher_coalesces_atomic_save_and_ignores_unadmitted_paths(
 
     assert watcher.scan_calls == 1
     assert fake.incremental_calls == [("AI/note.md",)]
+
+
+def test_watcher_ignores_rewrite_with_unchanged_content(tmp_path: Path) -> None:
+    note = tmp_path / "note.md"
+    note.write_text("# Note\n", encoding="utf-8")
+    fake = _FakeScanService()
+    watcher = VaultWatchService(
+        VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)),
+        fake,
+        min_scan_interval_seconds=0,
+    )
+
+    watcher.handle_event(note)
+    watcher.flush()
+    note.write_text("# Note\n", encoding="utf-8")
+    watcher.handle_event(note)
+    assert watcher.flush() is None
+
+    note.write_text("# Changed\n", encoding="utf-8")
+    watcher.handle_event(note)
+    watcher.flush()
+    assert watcher.scan_calls == 2
+
+
+def test_full_scan_hashes_seed_unchanged_event_suppression(tmp_path: Path) -> None:
+    note = tmp_path / "note.md"
+    note.write_text("# Note\n", encoding="utf-8")
+
+    class HashedScan(_FakeScanService):
+        def full_scan(self) -> ScanResult:
+            self.calls += 1
+            return ScanResult(
+                1,
+                0,
+                (),
+                content_hashes={"note.md": hashlib.sha256(b"# Note\n").hexdigest()},
+            )
+
+    fake = HashedScan()
+    watcher = VaultWatchService(
+        VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)),
+        fake,
+        min_scan_interval_seconds=0,
+    )
+    watcher.handle_directory_event()
+    watcher.flush()
+    watcher.handle_event(note)
+
+    assert watcher.flush() is None
+    assert watcher.scan_calls == 1
 
 
 def test_watcher_composes_publisher_into_scan_service(tmp_path: Path) -> None:
@@ -272,6 +325,7 @@ def test_live_flushes_respect_minimum_interval(tmp_path: Path) -> None:
         while fake.calls < 1 and time.monotonic() < deadline:
             time.sleep(0.005)
         first = time.monotonic()
+        note.write_text("# changed", encoding="utf-8")
         watcher.handle_event(note)
         while fake.calls < 2 and time.monotonic() < deadline:
             time.sleep(0.005)
@@ -291,6 +345,7 @@ def test_direct_flush_is_rate_limited_without_consuming_pending(tmp_path: Path) 
     )
     watcher.handle_event(note)
     assert watcher.flush() is not None
+    note.write_text("# changed", encoding="utf-8")
     watcher.handle_event(note)
     assert watcher.flush() is None
     assert fake.calls == 1

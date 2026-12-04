@@ -269,6 +269,9 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///data/memory.db"
     server_host: str = "127.0.0.1"
     server_port: int = 8765
+    min_scan_interval_seconds: float = Field(
+        default=3.0, validation_alias="HLM_MIN_SCAN_INTERVAL_SECONDS"
+    )
 
     folder_rules: tuple[FolderRule, ...] = Field(
         default=(), validation_alias="HLM_FOLDER_RULES"
