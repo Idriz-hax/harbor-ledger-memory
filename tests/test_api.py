@@ -46,6 +46,7 @@ class FakeScanner:
 class FakeWatcher:
     started = False
     stopped = False
+    min_scan_interval_seconds: float | None = None
     reconciliation_wakeup: threading.Event | None = None
     constructed = threading.Event()
 
@@ -54,8 +55,10 @@ class FakeWatcher:
         boundary: object,
         scanner: FakeScanner,
         *,
+        min_scan_interval_seconds: float = 3.0,
         reconciliation_wakeup: threading.Event | None = None,
     ) -> None:
+        type(self).min_scan_interval_seconds = min_scan_interval_seconds
         type(self).reconciliation_wakeup = reconciliation_wakeup
         type(self).constructed.set()
         pass
@@ -461,10 +464,12 @@ def test_app_lifespan_scans_then_starts_and_stops_watcher(
     scanner.full_scan = scan  # type: ignore[method-assign]
     FakeWatcher.started = False
     FakeWatcher.stopped = False
+    FakeWatcher.min_scan_interval_seconds = None
     FakeWatcher.constructed.clear()
     settings = Settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
+        min_scan_interval_seconds=0.75,
     )
     monkeypatch.setattr(app_module.ScanService, "from_settings", lambda _: scanner)
     monkeypatch.setattr(app_module, "VaultWatchService", FakeWatcher)
@@ -473,6 +478,7 @@ def test_app_lifespan_scans_then_starts_and_stops_watcher(
         assert scanned.wait(5)
         assert FakeWatcher.constructed.wait(5)
     assert scanner.calls == 1
+    assert FakeWatcher.min_scan_interval_seconds == 0.75
     assert FakeWatcher.reconciliation_wakeup is not None
     if FakeWatcher.started:
         assert FakeWatcher.stopped is True
