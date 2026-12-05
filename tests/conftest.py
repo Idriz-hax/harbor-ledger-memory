@@ -40,6 +40,12 @@ def mock_embedding_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
         "embedding_runtime_available",
         lambda: True,
     )
+    # Isolate module-level model state. Without this, a `_MODEL_AVAILABLE`
+    # entry left by an earlier test (e.g. a broken-model probe, or another
+    # suite using the same model name) leaks into the next and silently
+    # disables semantic search. monkeypatch restores both afterwards.
+    monkeypatch.setattr(embeddings_module, "_MODEL_AVAILABLE", {})
+    monkeypatch.setattr(embeddings_module, "_MODEL_CACHE", {})
 
 
 @pytest.fixture

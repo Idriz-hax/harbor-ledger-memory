@@ -94,7 +94,7 @@ def test_query_cli_json_output(tmp_path: Path, monkeypatch) -> None:
     result = runner.invoke(app, ["query", "memory", "--format", "json"])
     assert result.exit_code == 0, result.output
 
-    data = json.loads(result.output)
+    data = json.loads(result.stdout)
     assert "trace_id" in data
     assert "query" in data
     assert data["query"] == "memory"
@@ -135,7 +135,7 @@ def test_query_cli_with_project(tmp_path: Path, monkeypatch) -> None:
         ["query", "memory", "--project", "AI/Knowledge", "--format", "json"],
     )
     assert result.exit_code == 0, result.output
-    data = json.loads(result.output)
+    data = json.loads(result.stdout)
     assert data["query"] == "memory"
 
 
@@ -152,6 +152,6 @@ def test_query_cli_empty_catalog(tmp_path: Path, monkeypatch) -> None:
 
     result = runner.invoke(app, ["query", "anything", "--format", "json"])
     assert result.exit_code == 0, result.output
-    data = json.loads(result.output)
+    data = json.loads(result.stdout)
     assert len(data["selected_memories"]) == 0
     assert data["total_estimated_tokens"] == 0
