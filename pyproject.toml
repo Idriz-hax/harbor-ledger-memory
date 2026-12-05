@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "harbor-ledger-memory"
-version = "2.2.4"
+version = "2.2.5"
 description = "Local neural memory for AI agents, built from an existing Markdown vault"
 readme = "README.md"
 license = {text = "MIT"}
@@ -34,7 +34,7 @@ dependencies = [
 hlm = "harbor_ledger_memory.cli:main"
 
 [project.optional-dependencies]
-embeddings = ["sentence-transformers>=2.2.0", "filelock>=4.2.1", "setuptools>=84.1.0"]
+embeddings = ["sentence-transformers>=2.2.0", "filelock>=4.3.0", "setuptools>=84.1.0"]
 
 [dependency-groups]
 dev = [
