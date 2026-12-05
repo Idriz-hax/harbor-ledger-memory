@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "harbor-ledger-memory"
-version = "2.2.3"
+version = "2.2.4"
 description = "Local neural memory for AI agents, built from an existing Markdown vault"
 readme = "README.md"
 license = {text = "MIT"}
@@ -18,7 +18,7 @@ dependencies = [
     "httpx>=0.28",
     "jinja2>=3.1",
     "networkx>=3.3",
-    "opentelemetry-api>=1.45.1",
+    "opentelemetry-api>=1.45.2",
     "python-multipart>=0.0.12",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
