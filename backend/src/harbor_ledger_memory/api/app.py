@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections.abc import AsyncGenerator, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -635,6 +636,27 @@ def _package_version() -> str:
         return "unknown"
 
 
+def _api_error_log_path(settings: Settings) -> Path | None:
+    """Return the append-only API error log path, or ``None`` if not file-backed.
+
+    The log sits beside the SQLite catalog so that the full traceback of every
+    unhandled exception is preserved on disk even when logging configuration is
+    itself part of what failed. In-memory catalogs have no file to sit beside.
+    """
+    try:
+        from sqlalchemy.engine import make_url
+
+        from harbor_ledger_memory.catalog.database import resolve_database_url
+
+        parsed = make_url(resolve_database_url(settings.database_url))
+        database = parsed.database
+        if database in (None, ":memory:"):
+            return None
+        return Path(database).expanduser().parent / "api_errors.log"
+    except Exception:  # pragma: no cover - defensive; never mask the real error
+        return None
+
+
 def create_app(
     settings: Settings,
     *,
@@ -871,6 +893,34 @@ def create_app(
         )
 
         return await request_validation_exception_handler(request, exc)
+
+    @application.exception_handler(Exception)
+    async def unhandled_exception(  # pyright: ignore[reportUnusedFunction]
+        request: Request, exc: Exception
+    ) -> Response:
+        # Catch-all so no failure is ever silent. Record the full traceback in
+        # two independent sinks -- journald via logging, and a file beside the
+        # catalog that survives even if logging configuration is broken -- then
+        # re-raise so the standard error path (and test clients) still see it.
+        tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        summary = (
+            f"unhandled {type(exc).__name__} on {request.method} "
+            f"{request.url.path}: {exc}"
+        )
+        try:
+            logger.error("%s\n%s", summary, tb)
+        except Exception:  # pragma: no cover - logging must never mask the error
+            pass
+        try:
+            log_path = _api_error_log_path(settings)
+            if log_path is not None:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+                with log_path.open("a", encoding="utf-8") as handle:
+                    handle.write(f"[{stamp}] {summary}\n{tb}\n")
+        except Exception:  # pragma: no cover - file write must never mask the error
+            pass
+        raise exc
 
     application.state.frontend_enabled = settings.frontend.enabled
     application.state.api_enabled = settings.api.enabled

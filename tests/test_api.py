@@ -383,6 +383,48 @@ def test_settings_compensation_failure_raises_loudly(
         )
 
 
+def test_unhandled_exception_is_logged_and_still_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The catch-all handler records a traceback to disk, then re-raises.
+
+    A silent 500 with no captured traceback is what made the production
+    failure undiagnosable. This pins both halves of the fix: the exception
+    still propagates (so clients and test clients see it), and the full
+    traceback plus request context is written beside the catalog.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    settings = Settings(
+        vault_path=tmp_path, database_url=f"sqlite:///{tmp_path / 'db'}"
+    )
+    application = create_app(settings)
+    admin = application.state.token_service.create("admin", admin=True).plaintext
+
+    def fail_replace(rules: object) -> None:
+        raise RuntimeError("kaboom in token update")
+
+    monkeypatch.setattr(
+        application.state.token_service, "replace_active_rules", fail_replace
+    )
+    with (
+        TestClient(application) as client,
+        pytest.raises(RuntimeError, match="kaboom in token update"),
+    ):
+        client.put(
+            "/api/v1/settings",
+            json={"folder_rules": [{"path": "AI", "access": "propose-write"}]},
+            headers={"Authorization": f"Bearer {admin}"},
+        )
+
+    log_path = tmp_path / "api_errors.log"
+    assert log_path.exists(), "catch-all handler did not write the error log"
+    content = log_path.read_text()
+    assert "kaboom in token update" in content
+    assert "RuntimeError" in content
+    assert "Traceback" in content
+    assert "PUT /api/v1/settings" in content
+
+
 def test_settings_rule_save_serializes_compensation_before_next_save(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
