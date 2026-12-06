@@ -18,6 +18,7 @@ from harbor_ledger_memory.config import MemorySettings
 from harbor_ledger_memory.domain.retrieval import QuerySettings, SeedCandidate
 from harbor_ledger_memory.services.embeddings import (
     EmbeddingService,
+    RemoteEmbeddingService,
     cosine_similarity,
     effective_embedding_model,
 )
@@ -247,7 +248,11 @@ class HybridRetrievalService:
         # --- Embedding lookup (optional semantic signal) ---
         embedding_map: dict[str, tuple[float, ...]] = {}
         query_vector: tuple[float, ...] | None = None
-        emb_model = effective_embedding_model(self._memory_settings.embedding_model)
+        emb_model = effective_embedding_model(
+            self._memory_settings.embedding_model,
+            backend=self._memory_settings.embedding_backend,
+            base_url=self._memory_settings.embedding_base_url,
+        )
         if emb_model:
             emb_rows = self._session.execute(
                 select(NoteEmbedding.note_path, NoteEmbedding.embedding_blob).where(
@@ -256,7 +261,16 @@ class HybridRetrievalService:
             ).all()
             if emb_rows:
                 try:
-                    embedding_svc = EmbeddingService(emb_model)
+                    if self._memory_settings.embedding_backend == "openai":
+                        embedding_svc: EmbeddingService | RemoteEmbeddingService = (
+                            RemoteEmbeddingService(
+                                emb_model,
+                                self._memory_settings.embedding_base_url or "",
+                                api_key=self._memory_settings.embedding_api_key,
+                            )
+                        )
+                    else:
+                        embedding_svc = EmbeddingService(emb_model)
                     query_vector = embedding_svc.encode(query[:_MAX_QUERY_LENGTH])
                     embedding_map = {
                         row[0]: embedding_svc.from_blob(row[1])

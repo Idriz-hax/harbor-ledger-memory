@@ -33,6 +33,7 @@ from harbor_ledger_memory.domain.models import ParseDiagnostic, ParsedNote, Wiki
 from harbor_ledger_memory.services.activity import ActivityService, graph_refs
 from harbor_ledger_memory.services.embeddings import (
     EmbeddingService,
+    RemoteEmbeddingService,
     effective_embedding_model,
     embeddable_text,
 )
@@ -118,11 +119,17 @@ class ScanService:
         session: Session | Engine,
         *,
         embedding_model: str | None = None,
+        embedding_backend: str = "local",
+        embedding_base_url: str | None = None,
+        embedding_api_key: str | None = None,
         activity_service: ActivityService | None = None,
         live_traversal: Any | None = None,
     ) -> None:
         self.boundary = boundary
         self._embedding_model = embedding_model
+        self._embedding_backend = embedding_backend
+        self._embedding_base_url = embedding_base_url
+        self._embedding_api_key = embedding_api_key
         self._session = (
             CatalogSession(bind=session) if isinstance(session, Engine) else session
         )
@@ -144,6 +151,9 @@ class ScanService:
             boundary,
             create_database(settings.database_url),
             embedding_model=settings.memory.embedding_model,
+            embedding_backend=settings.memory.embedding_backend,
+            embedding_base_url=settings.memory.embedding_base_url,
+            embedding_api_key=settings.memory.embedding_api_key,
             live_traversal=live_traversal,
         )
 
@@ -297,11 +307,7 @@ class ScanService:
         }
         # Deferred startup needs the configured identity to retain valid vectors,
         # but must not probe or initialize the optional runtime.
-        emb_model = (
-            self._embedding_model
-            if defer_embeddings
-            else effective_embedding_model(self._embedding_model)
-        )
+        emb_model = self._embedding_model_identity(defer=defer_embeddings)
         preserved_embeddings = {
             path: (blob, created_at)
             for path, blob, created_at in session.execute(
@@ -398,7 +404,7 @@ class ScanService:
                             )
                         )
             if emb_model and embedding_inputs and not defer_embeddings:
-                embedding_service = EmbeddingService(emb_model)
+                embedding_service = self._embedding_encoder(emb_model)
                 vectors = embedding_service.encode_batch(
                     [text for _, text in embedding_inputs]
                 )
@@ -716,7 +722,7 @@ class ScanService:
         """Fill missing vectors in bounded batches, validating snapshots before write."""
         if batch_size < 1:
             raise ValueError("batch_size must be positive")
-        model = effective_embedding_model(self._embedding_model)
+        model = self._embedding_model_identity(defer=False)
         if not model:
             return 0
         session = self._session
@@ -748,7 +754,7 @@ class ScanService:
                 if not inputs:
                     continue
                 session.rollback()
-                encoder = EmbeddingService(model)
+                encoder = self._embedding_encoder(model)
                 vectors = encoder.encode_batch([text for _, _, text in inputs])
                 if len(vectors) != len(inputs):
                     raise RuntimeError(
@@ -787,6 +793,42 @@ class ScanService:
     def set_live_traversal(self, publisher: Any) -> None:
         """Use the application's shared traversal publisher."""
         self._live_traversal = publisher
+
+    def _embedding_model_identity(self, *, defer: bool) -> str | None:
+        """Resolve the embedding model identity for the configured backend.
+
+        ``defer`` keeps the configured identity (startup reconciliation must not
+        probe or initialize the optional runtime). The ``local`` backend probes
+        the sentence-transformers runtime via :func:`effective_embedding_model`;
+        the ``openai`` backend resolves to the configured model when a base URL
+        is set, loading nothing in-process so local CPU stays idle.
+        """
+        if defer:
+            return self._embedding_model
+        if self._embedding_backend == "openai":
+            return effective_embedding_model(
+                self._embedding_model,
+                backend="openai",
+                base_url=self._embedding_base_url,
+            )
+        return effective_embedding_model(self._embedding_model)
+
+    def _embedding_encoder(
+        self, model: str
+    ) -> EmbeddingService | RemoteEmbeddingService:
+        """Build the embedding service for ``model`` honouring the backend.
+
+        The ``local`` branch instantiates :class:`EmbeddingService` by module
+        name so the in-process runtime stays a patchable seam; ``openai`` talks
+        to the remote endpoint instead.
+        """
+        if self._embedding_backend == "openai":
+            return RemoteEmbeddingService(
+                model,
+                self._embedding_base_url or "",
+                api_key=self._embedding_api_key,
+            )
+        return EmbeddingService(model)
 
 
 def resolve_target(

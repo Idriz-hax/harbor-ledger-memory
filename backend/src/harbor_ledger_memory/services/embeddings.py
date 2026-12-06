@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import struct
 import threading
+import urllib.request
 from importlib import import_module
 from typing import Any, cast
 
@@ -59,17 +61,35 @@ def embedding_runtime_available() -> bool:
 _runtime_warning_emitted = False
 
 
-def effective_embedding_model(model_name: str | None) -> str | None:
+def effective_embedding_model(
+    model_name: str | None,
+    *,
+    backend: str = "local",
+    base_url: str | None = None,
+) -> str | None:
     """Return the embedding model to use, or ``None`` when embeddings are off.
 
-    When a model is configured but the optional ``sentence-transformers`` runtime
-    is missing, degrade to ``None`` (embeddings disabled) and emit a one-time,
-    actionable warning instead of raising. This keeps the server bootable and
-    queries functional without the semantic signal.
+    Two backends are supported:
+
+    * ``local`` (default): a sentence-transformers model loaded in-process. When
+      the optional runtime is missing, degrade to ``None`` (embeddings disabled)
+      and emit a one-time, actionable warning instead of raising.
+    * ``openai``: an OpenAI-compatible ``/v1/embeddings`` endpoint (e.g. a
+      llama-swap GPU stack). No in-process model is loaded, so the Hugging Face
+      Hub is never contacted and local CPU stays idle. Degrade to ``None`` when
+      no ``base_url`` is configured.
     """
     global _runtime_warning_emitted
     if not model_name:
         return None
+    if backend == "openai":
+        if not base_url:
+            logger.warning(
+                "embedding_backend='openai' is configured but no "
+                "embedding_base_url is set; semantic search is disabled."
+            )
+            return None
+        return model_name
     if embedding_runtime_available():
         with _MODEL_LOCK:
             if model_name not in _MODEL_AVAILABLE:
@@ -163,8 +183,98 @@ class EmbeddingService:
         return struct.unpack(f"<{count}f", blob)
 
 
+class RemoteEmbeddingService:
+    """Encode text via an OpenAI-compatible ``/v1/embeddings`` endpoint.
+
+    Used when ``embedding_backend = "openai"`` (e.g. a llama-swap GPU stack).
+    Nothing is loaded in-process, so the Hugging Face Hub is never contacted and
+    local CPU stays idle. Batches are chunked to keep individual requests small
+    and robust. The interface matches :class:`EmbeddingService` so retrieval and
+    scan code can use either interchangeably.
+    """
+
+    def __init__(
+        self,
+        model_name: str,
+        base_url: str,
+        api_key: str | None = None,
+        *,
+        timeout: float = 60.0,
+        batch_size: int = 64,
+    ) -> None:
+        if not base_url:
+            raise ValueError("RemoteEmbeddingService requires a base_url")
+        self._model_name = model_name
+        self._base_url = base_url.rstrip("/")
+        self._api_key = api_key
+        self._timeout = timeout
+        self._batch_size = max(1, batch_size)
+
+    def _post(self, inputs: list[str]) -> list[tuple[float, ...]]:
+        payload: dict[str, Any] = {"model": self._model_name, "input": inputs}
+        data = json.dumps(payload).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        request = urllib.request.Request(
+            f"{self._base_url}/embeddings",
+            data=data,
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=self._timeout) as response:
+            body = cast(dict[str, Any], json.load(response))
+        items = cast(list[dict[str, Any]], body.get("data") or [])
+        items.sort(key=lambda item: cast(int, item.get("index", 0)))
+        vectors: list[tuple[float, ...]] = [
+            tuple(float(value) for value in cast(list[Any], item["embedding"]))
+            for item in items
+        ]
+        if len(vectors) != len(inputs):
+            raise RuntimeError(
+                f"embedding endpoint returned {len(vectors)} vectors for "
+                f"{len(inputs)} inputs (model={self._model_name!r})"
+            )
+        return vectors
+
+    def encode(self, text: str) -> tuple[float, ...]:
+        return self._post([text])[0]
+
+    def encode_batch(self, texts: list[str]) -> list[tuple[float, ...]]:
+        vectors: list[tuple[float, ...]] = []
+        for offset in range(0, len(texts), self._batch_size):
+            vectors.extend(self._post(texts[offset : offset + self._batch_size]))
+        return vectors
+
+    def to_blob(self, vector: tuple[float, ...]) -> bytes:
+        return struct.pack(f"<{len(vector)}f", *vector)
+
+    def from_blob(self, blob: bytes) -> tuple[float, ...]:
+        count = len(blob) // 4
+        return struct.unpack(f"<{count}f", blob)
+
+
+def build_embedding_service(
+    model_name: str,
+    *,
+    backend: str = "local",
+    base_url: str | None = None,
+    api_key: str | None = None,
+) -> EmbeddingService | RemoteEmbeddingService:
+    """Return the embedding service for the configured backend.
+
+    ``local`` (default) loads a sentence-transformers model in-process;
+    ``openai`` talks to an OpenAI-compatible ``/v1/embeddings`` endpoint.
+    """
+    if backend == "openai":
+        return RemoteEmbeddingService(model_name, base_url or "", api_key)
+    return EmbeddingService(model_name)
+
+
 __all__ = [
     "EmbeddingService",
+    "RemoteEmbeddingService",
+    "build_embedding_service",
     "cosine_similarity",
     "embeddable_text",
     "effective_embedding_model",

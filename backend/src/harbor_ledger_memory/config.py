@@ -92,6 +92,15 @@ class MemorySettings(BaseSettings):
     embedding_model: str | None = Field(
         default=None, validation_alias="HLM_EMBEDDING_MODEL"
     )
+    embedding_backend: str = Field(
+        default="local", validation_alias="HLM_EMBEDDING_BACKEND"
+    )
+    embedding_base_url: str | None = Field(
+        default=None, validation_alias="HLM_EMBEDDING_BASE_URL"
+    )
+    embedding_api_key: str | None = Field(
+        default=None, validation_alias="HLM_EMBEDDING_API_KEY"
+    )
     daily_consistency_scan_hours: int = Field(default=24, validation_alias="HLM_DAILY_CONSISTENCY_SCAN_HOURS")
     daily_consistency_scan_time: str = Field(default="03:00", validation_alias="HLM_DAILY_CONSISTENCY_SCAN_TIME")
 
@@ -109,6 +118,14 @@ class MemorySettings(BaseSettings):
         if len(value) != 5 or value[2] != ":":
             raise ValueError("daily_consistency_scan_time must use HH:MM")
         return value
+
+    @field_validator("embedding_backend")
+    @classmethod
+    def _validate_embedding_backend(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"local", "openai"}:
+            raise ValueError("embedding_backend must be 'local' or 'openai'")
+        return normalized
     short_term_window_hours: int = 24
     short_term_capacity: int = Field(
         default=50, validation_alias="HLM_SHORT_TERM_CAPACITY"
@@ -518,6 +535,9 @@ def _environment_values() -> dict[str, Any]:
     memory: dict[str, Any] = {}
     memory_aliases = {
         "HLM_EMBEDDING_MODEL": "embedding_model",
+        "HLM_EMBEDDING_BACKEND": "embedding_backend",
+        "HLM_EMBEDDING_BASE_URL": "embedding_base_url",
+        "HLM_EMBEDDING_API_KEY": "embedding_api_key",
         "HLM_SHORT_TERM_CAPACITY": "short_term_capacity",
         "HLM_SHORT_TERM_TTL_DAYS": "short_term_ttl_days",
         "HLM_SHORT_TERM_MAX_BOOST": "short_term_max_boost",

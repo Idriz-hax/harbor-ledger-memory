@@ -267,6 +267,7 @@ def run_doctor(
     database, index = _catalog_checks(effective)
     checks.extend((database, index))
     configured_model = effective.memory.embedding_model
+    backend = effective.memory.embedding_backend
     if not configured_model:
         checks.append(
             _check(
@@ -275,6 +276,26 @@ def run_doctor(
                 "embedding runtime disabled; lexical search is available",
             )
         )
+    elif backend == "openai":
+        if effective.memory.embedding_base_url:
+            checks.append(
+                _check(
+                    "embeddings",
+                    "pass",
+                    "remote embedding endpoint configured",
+                    backend="openai",
+                    base_url=effective.memory.embedding_base_url,
+                    model=configured_model,
+                )
+            )
+        else:
+            checks.append(
+                _check(
+                    "embeddings",
+                    "fail",
+                    "embedding_backend='openai' requires embedding_base_url",
+                )
+            )
     elif embedding_runtime_available():
         checks.append(
             _check("embeddings", "pass", "configured embedding runtime is available")
