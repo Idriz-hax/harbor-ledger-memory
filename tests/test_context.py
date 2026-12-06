@@ -307,7 +307,7 @@ class TestReasonComposition:
         """One hop reason appears when a node is one hop from a seed."""
         _, session = _create_session(tmp_path)
         _insert_note(session, "AI/note.md", content="content")
-        _insert_note(session, "AI/linked.md", content="linked content")
+        _insert_note(session, "AI/linked.md", content="linked note content")
 
         builder = ContextBuilder(session)
         results = builder.build(
@@ -401,3 +401,184 @@ class TestTokenEstimation:
         assert len(results) == 1
         expected = math.ceil(len(results[0].excerpt) / 4)
         assert results[0].estimated_tokens == expected
+
+
+# ---------------------------------------------------------------------------
+# Activated-only relevance gate and activation discount
+# ---------------------------------------------------------------------------
+
+
+class TestActivatedOnlyRelevanceGate:
+    """Activated-only nodes need query overlap; activation discounts, never vetoes."""
+
+    def test_activated_only_without_query_overlap_is_excluded(
+        self, tmp_path: Path
+    ) -> None:
+        """A graph neighbour with no query token in any field stays out of context."""
+        _, session = _create_session(tmp_path)
+        _insert_note(session, "AI/seed.md", content="the seed note")
+        _insert_note(session, "AI/unrelated.md", content="totally different topic")
+
+        builder = ContextBuilder(session)
+        results = builder.build(
+            query="seed",
+            seeds=(SeedCandidate(path="AI/seed.md", retrieval_score=0.5),),
+            activated=(
+                ActivatedNode(
+                    path="AI/unrelated.md",
+                    activation_score=0.65,
+                    hop=1,
+                    via_path="AI/seed.md",
+                    edge_type="links_to",
+                ),
+            ),
+            token_budget=10_000,
+        )
+
+        assert [r.path for r in results] == ["AI/seed.md"]
+
+    def test_stopword_overlap_does_not_unlock_gate(
+        self, tmp_path: Path
+    ) -> None:
+        """A query stopword alone must not satisfy the relevance gate.
+
+        Regression: queries like "what printer does Hax own for 3D printing"
+        carry stopwords (what/does/for) that appear in almost any note; the
+        gate must require content-word overlap instead.
+        """
+        _, session = _create_session(tmp_path)
+        _insert_note(session, "AI/seed.md", content="the seed note about making things")
+        for i in range(10):
+            _insert_note(session, f"AI/f{i:02d}.md", content=f"hax filler note {i}")
+        _insert_note(
+            session,
+            "AI/stopword-only.md",
+            content="these are notes for the record and what they cover",
+        )
+        _insert_note(session, "AI/printer.md", content="a 3d printer note")
+
+        builder = ContextBuilder(session)
+        results = builder.build(
+            query="what printer does Hax own for 3d printing",
+            seeds=(SeedCandidate(path="AI/seed.md", retrieval_score=0.5),),
+            activated=(
+                ActivatedNode(
+                    path="AI/stopword-only.md",
+                    activation_score=0.65,
+                    hop=1,
+                    via_path="AI/seed.md",
+                    edge_type="links_to",
+                ),
+                ActivatedNode(
+                    path="AI/printer.md",
+                    activation_score=0.42,
+                    hop=1,
+                    via_path="AI/seed.md",
+                    edge_type="links_to",
+                ),
+            ),
+            token_budget=10_000,
+        )
+
+        paths = [r.path for r in results]
+        assert "AI/stopword-only.md" not in paths
+        assert "AI/printer.md" in paths
+
+    def test_corpus_common_token_does_not_unlock_gate(
+        self, tmp_path: Path
+    ) -> None:
+        """A token spread across the corpus ("hax") can't justify a note.
+
+        Regression: the user's own name appears in ~20% of vault notes;
+        overlap on such a token must not pull activation-only notes in.
+        Only rare (distinctive) query tokens may satisfy the gate.
+        """
+        _, session = _create_session(tmp_path)
+        _insert_note(session, "AI/seed.md", content="the seed note")
+        for i in range(10):
+            _insert_note(session, f"AI/f{i:02d}.md", content=f"hax filler note {i}")
+        _insert_note(session, "AI/common-only.md", content="this is for hax to read")
+        _insert_note(session, "AI/printer.md", content="a 3d printer note")
+
+        builder = ContextBuilder(session)
+        results = builder.build(
+            query="what printer does hax own",
+            seeds=(SeedCandidate(path="AI/seed.md", retrieval_score=0.5),),
+            activated=(
+                ActivatedNode(
+                    path="AI/common-only.md",
+                    activation_score=0.65,
+                    hop=1,
+                    via_path="AI/seed.md",
+                    edge_type="links_to",
+                ),
+                ActivatedNode(
+                    path="AI/printer.md",
+                    activation_score=0.42,
+                    hop=1,
+                    via_path="AI/seed.md",
+                    edge_type="links_to",
+                ),
+            ),
+            token_budget=10_000,
+        )
+
+        paths = [r.path for r in results]
+        assert "AI/common-only.md" not in paths
+        assert "AI/printer.md" in paths
+
+    def test_activated_only_with_query_overlap_is_included(
+        self, tmp_path: Path
+    ) -> None:
+        """A graph neighbour sharing a query token is kept."""
+        _, session = _create_session(tmp_path)
+        _insert_note(session, "AI/seed.md", content="the seed note")
+        _insert_note(session, "AI/related.md", content="a note about the seed topic")
+
+        builder = ContextBuilder(session)
+        results = builder.build(
+            query="seed",
+            seeds=(SeedCandidate(path="AI/seed.md", retrieval_score=0.5),),
+            activated=(
+                ActivatedNode(
+                    path="AI/related.md",
+                    activation_score=0.65,
+                    hop=1,
+                    via_path="AI/seed.md",
+                    edge_type="links_to",
+                ),
+            ),
+            token_budget=10_000,
+        )
+
+        assert {r.path for r in results} == {"AI/seed.md", "AI/related.md"}
+
+    def test_activation_is_discounted_below_a_stronger_seed(
+        self, tmp_path: Path
+    ) -> None:
+        """Pure activation ranks below a seed with a stronger retrieval score,
+        while the raw activation score is preserved for provenance."""
+        _, session = _create_session(tmp_path)
+        _insert_note(session, "AI/seed.md", content="the seed note")
+        _insert_note(session, "AI/related.md", content="more about the seed")
+
+        builder = ContextBuilder(session)
+        results = builder.build(
+            query="seed",
+            seeds=(SeedCandidate(path="AI/seed.md", retrieval_score=0.5),),
+            activated=(
+                ActivatedNode(
+                    path="AI/related.md",
+                    activation_score=0.9,
+                    hop=1,
+                    via_path="AI/seed.md",
+                    edge_type="links_to",
+                ),
+            ),
+            token_budget=10_000,
+        )
+
+        # 0.9 activation discounted by 0.5 -> 0.45 < 0.5 seed score.
+        assert results[0].path == "AI/seed.md"
+        related = next(r for r in results if r.path == "AI/related.md")
+        assert related.activation_score == 0.9

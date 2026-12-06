@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import math
+from collections.abc import Callable, Iterable
 from typing import cast
 
 from sqlalchemy import select
+from sqlalchemy import text as sa_text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -29,6 +31,10 @@ _TAG_WEIGHT = 0.65
 _SUMMARY_TOKEN_WEIGHT = 0.55
 _PROJECT_WEIGHT = 0.35
 _EMBEDDING_WEIGHT = 0.60
+# A token spread across more than this fraction of the corpus is as
+# undiscriminating as a stopword (the user's own name, "server", ...) and
+# cannot justify pulling an activation-only note into a context package.
+_GATE_MAX_DF_RATIO = 0.10
 
 
 def _normalize_fts_scores(scores: list[float]) -> dict[int, float]:
@@ -58,6 +64,66 @@ def _note_tags(note: Note) -> list[str]:
     except (json.JSONDecodeError, TypeError):
         pass
     return []
+
+
+def _term_salience(session: Session, tokens: Iterable[str]) -> dict[str, float]:
+    """IDF-style salience per query token, normalized so the rarest term is 1.0.
+
+    A token spread across the corpus contributes almost nothing; a token that
+    appears in a handful of notes carries the query. Tokens missing from the
+    FTS index (metadata-only matches) get the highest salience — they are
+    maximally distinctive by definition.
+    """
+    total_row = session.execute(sa_text("SELECT count(*) FROM notes")).first()
+    total = int(total_row[0]) if total_row else 0
+    raw: dict[str, float] = {}
+    for token in tokens:
+        key = token.lower()
+        if key in raw:
+            continue
+        df_row = session.execute(
+            sa_text("SELECT count(*) FROM note_fts WHERE note_fts MATCH :q"),
+            {"q": quote_fts_token(token)},
+        ).first()
+        df = int(df_row[0]) if df_row else 0
+        raw[key] = math.log((total + 1.0) / (df + 0.5))
+    if not raw:
+        return {}
+    best = max(raw.values())
+    if best <= 0.0:
+        return dict.fromkeys(raw, 0.0)
+    return {key: value / best for key, value in raw.items()}
+
+
+def _best_salience(matched: set[str], salience: dict[str, float]) -> float:
+    """Salience of the most distinctive token in a matched set."""
+    return max((salience.get(token, 0.0) for token in matched), default=0.0)
+
+
+def distinctive_tokens(
+    session: Session, tokens: Iterable[str], max_df_ratio: float = _GATE_MAX_DF_RATIO
+) -> set[str]:
+    """Subset of ``tokens`` rare enough to carry a relevance claim.
+
+    Document frequency comes from the FTS index (same source as
+    :func:`_term_salience`). Tokens missing from the index count as
+    distinctive (df = 0) — they are maximally specific by definition.
+    """
+    total_row = session.execute(sa_text("SELECT count(*) FROM notes")).first()
+    total = int(total_row[0]) if total_row else 0
+    lowered = {token.lower() for token in tokens}
+    if total <= 0:
+        return set(lowered)
+    distinctive: set[str] = set()
+    for token in sorted(lowered):
+        df_row = session.execute(
+            sa_text("SELECT count(*) FROM note_fts WHERE note_fts MATCH :q"),
+            {"q": quote_fts_token(token)},
+        ).first()
+        df = int(df_row[0]) if df_row else 0
+        if df <= max_df_ratio * total:
+            distinctive.add(token)
+    return distinctive
 
 
 class HybridRetrievalService:
@@ -101,8 +167,6 @@ class HybridRetrievalService:
         fts_query = " OR ".join(quote_fts_token(t) for t in tokens)
 
         # --- Phase 1: FTS search (with generous limit to capture all candidates) ---
-        from sqlalchemy import text as sa_text
-
         fts_statement = sa_text(
             """
             SELECT notes.path, bm25(note_fts) AS score
@@ -215,6 +279,9 @@ class HybridRetrievalService:
         }
 
         # --- Phase 4: Score each candidate ---
+        # Metadata matches are weighted by term salience: generic words like
+        # "for" stop stacking path/title/summary bonuses over distinctive terms.
+        salience = _term_salience(self._session, tokens)
         candidates: list[tuple[str, float, list[str]]] = []
 
         for path, note in candidate_notes.items():
@@ -233,29 +300,33 @@ class HybridRetrievalService:
             for part in path.replace(".md", "").split("/"):
                 for seg in plain_tokens(part):
                     path_segments.add(seg.lower())
-            if token_set & path_segments:
-                score += _PATH_TOKEN_WEIGHT
+            matched_path = token_set & path_segments
+            if matched_path:
+                score += _PATH_TOKEN_WEIGHT * _best_salience(matched_path, salience)
                 reasons.append("Exact path match")
 
             # Title/filename token match
-            title_tokens = _tokens_for_string(note.title or "")
-            if title_tokens & token_set:
-                score += _TITLE_TOKEN_WEIGHT
+            matched_title = _tokens_for_string(note.title or "") & token_set
+            if matched_title:
+                score += _TITLE_TOKEN_WEIGHT * _best_salience(matched_title, salience)
                 reasons.append("Title match")
 
             # Tag match
             tags = _note_tags(note)
             matching_tags = token_set & set(tags)
             if matching_tags:
-                score += _TAG_WEIGHT
+                score += _TAG_WEIGHT * _best_salience(matching_tags, salience)
                 for tag in sorted(matching_tags):
                     reasons.append(f"Tag match: {tag}")
 
             # Summary token match
             if note.summary:
-                summary_tokens = _tokens_for_string(note.summary)
-                if summary_tokens & token_set:
-                    score += _SUMMARY_TOKEN_WEIGHT
+                matched_summary = _tokens_for_string(note.summary) & token_set
+                if matched_summary:
+                    score += (
+                        _SUMMARY_TOKEN_WEIGHT
+                        * _best_salience(matched_summary, salience)
+                    )
                     reasons.append("Summary match")
 
             # Active project match

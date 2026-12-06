@@ -18,12 +18,30 @@ from harbor_ledger_memory.domain.retrieval import (
     ContextMemory,
     SeedCandidate,
 )
+from harbor_ledger_memory.services.retrieval import distinctive_tokens
 from harbor_ledger_memory.vault.links import parse_wikilinks
 
 _TOKEN_RE: Final = re.compile(r"[^\W_]+(?:[''\-_][^\W_]+)*", re.UNICODE)
 _CONTENT_WINDOW: Final = 1000
 _GAP: Final = 200
 _HIGH_RETRIEVAL_THRESHOLD: Final = 0.7
+_ACTIVATION_DISCOUNT: Final = 0.5
+# English function words. The relevance gate ignores them: a query like
+# "what printer does Hax own for 3D printing" must not let activation-only
+# notes through merely because they contain "for" or "what".
+_STOPWORDS: Final[frozenset[str]] = frozenset(
+    """
+    a an the and or but nor so if then else when while of to in on at for by
+    from with without within into over under about after before above below
+    between through during per via vs upon onto is
+    are was were be been being am do does did will would can could should
+    shall may might must have has had having what which who whom whose how
+    where why this that these those there here i you he she it we they me him
+    her us them my your his its our their mine yours hers ours theirs not no
+    yes as than too very just also up down out off again once any all both
+    each few more most other some such only same own
+    """.split()
+)
 
 
 def _estimate_tokens(text: str) -> int:
@@ -34,6 +52,22 @@ def _estimate_tokens(text: str) -> int:
 def _plain_tokens(value: str) -> list[str]:
     """Normalize a string to a list of plain text tokens."""
     return _TOKEN_RE.findall(value)
+
+
+def _note_overlaps_query(path: str, note: Note, query_tokens: set[str]) -> bool:
+    """True when any query token appears in the note's path, title, summary or content.
+
+    Substring prefilter first (cheap), then real tokenization (exact).
+    """
+    for text in (path, note.title or "", note.summary or "", note.content or ""):
+        if not text:
+            continue
+        lowered = text.lower()
+        if not any(token in lowered for token in query_tokens):
+            continue
+        if query_tokens & {t.lower() for t in _plain_tokens(text)}:
+            return True
+    return False
 
 
 class ContextBuilder:
@@ -93,8 +127,17 @@ class ContextBuilder:
             note.path: note for note in self._session.scalars(notes_stmt)
         }
 
-        # Score and rank candidates
-        candidates = self._score_candidates(seed_map, activated_map)
+        # Score and rank candidates. The relevance gate only counts
+        # content-word overlap; fall back to all tokens if the query is
+        # purely stopwords so it degrades to the old behaviour, not nothing.
+        gate_tokens = (query_tokens - _STOPWORDS) or query_tokens
+        # Overlap on a corpus-wide-common token ("hax", "server") cannot
+        # justify an activation-only note; require a distinctive term, and
+        # fall back to the full set when nothing in the query is rare.
+        gate_tokens = distinctive_tokens(self._session, gate_tokens) or gate_tokens
+        candidates = self._score_candidates(
+            seed_map, activated_map, note_map, gate_tokens
+        )
 
         # Create excerpts within budget
         return self._select_with_budget(
@@ -105,8 +148,14 @@ class ContextBuilder:
         self,
         seed_map: dict[str, SeedCandidate],
         activated_map: dict[str, ActivatedNode],
+        note_map: dict[str, Note],
+        query_tokens: set[str],
     ) -> list[_Candidate]:
         """Score and rank candidates by combined score.
+
+        Pure graph activation only enters context when the note shares a
+        query token with the question (relevance floor), and is discounted
+        against retrieval scores so activation never outranks a real match.
 
         Returns list of _Candidate sorted by combined_score descending,
         then path ascending.
@@ -117,9 +166,16 @@ class ContextBuilder:
             seed = seed_map.get(path)
             activated = activated_map.get(path)
 
+            if seed is None and activated is not None:
+                note = note_map.get(path)
+                if note is None or not _note_overlaps_query(
+                    path, note, query_tokens
+                ):
+                    continue
+
             retrieval_score = seed.retrieval_score if seed else 0.0
             activation_score = activated.activation_score if activated else 0.0
-            combined = max(retrieval_score, activation_score)
+            combined = max(retrieval_score, _ACTIVATION_DISCOUNT * activation_score)
 
             # Build reasons tuple
             reasons: list[str] = []

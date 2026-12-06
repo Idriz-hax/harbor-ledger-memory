@@ -698,3 +698,44 @@ class TestSemanticSimilarity:
         memory_seed = next(s for s in seeds if s.path == "AI/Knowledge/memory.md")
         assert "Full-text match" in memory_seed.reasons
         assert not any("Semantic similarity" in r for r in memory_seed.reasons)
+
+
+# ---------------------------------------------------------------------------
+# Term salience — IDF-style weighting of metadata matches
+# ---------------------------------------------------------------------------
+
+
+class TestTermSalience:
+    """Common query terms must not stack metadata bonuses over distinctive ones."""
+
+    def test_common_word_metadata_matches_do_not_outrank_distinctive_note(
+        self, tmp_path: Path
+    ) -> None:
+        """A note matching a rare term wins over many notes whose path,
+        title and summary are all built around a generic word."""
+        _, session = _make_session(tmp_path)
+        notes: list[dict[str, str]] = [
+            {
+                "path": f"AI/filler/fix/f{i}.md",
+                "title": f"Fix {i}",
+                "content": "a fix for the fix",
+                "summary": "fix",
+            }
+            for i in range(20)
+        ]
+        notes.append(
+            {
+                "path": "AI/infra/llama-swap.md",
+                "title": "Llama swap stack",
+                "content": "the llama-swap chat template fix details",
+                "summary": "llama-swap template",
+            }
+        )
+        _seed_notes(session, notes)
+
+        candidates = HybridRetrievalService(session, _SETTINGS).seeds(
+            "fix llama-swap template"
+        )
+
+        assert candidates, "expected at least one candidate"
+        assert candidates[0].path == "AI/infra/llama-swap.md"

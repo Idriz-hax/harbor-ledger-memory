@@ -35,7 +35,10 @@ def _seed_catalog_for_query(tmp_path: Path) -> Settings:
             Note(
                 path="AI/Knowledge/context.md",
                 title="Context Windows",
-                content="Context windows in LLMs determine how much prior text.",
+                content=(
+                    "Context windows in LLMs determine how much prior text "
+                    "a working memory task can carry."
+                ),
                 summary="Context window size affects LLM reasoning capability",
                 frontmatter_json='{"type":"knowledge","tags":["llm","context"],"status":"active"}',
                 content_hash="bbb",
