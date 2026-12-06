@@ -226,7 +226,9 @@ class HybridRetrievalService:
             recent_paths_for_project = {
                 path: boost
                 for path, boost in recent_paths_for_project.items()
-                if project_directory and path.startswith(project_directory.rstrip("/") + "/")
+                if project_directory and path.startswith(
+                    project_directory.rstrip("/") + "/"
+                )
             }
         if active_project:
             if active_note is not None and (

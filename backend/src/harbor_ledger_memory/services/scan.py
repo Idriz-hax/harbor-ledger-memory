@@ -10,7 +10,7 @@ import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -29,7 +29,7 @@ from harbor_ledger_memory.catalog.models import (
     NoteEmbedding,
     ScanRun,
 )
-from harbor_ledger_memory.domain.models import ParseDiagnostic, ParsedNote, Wikilink
+from harbor_ledger_memory.domain.models import ParseDiagnostic, ParsedNote
 from harbor_ledger_memory.services.activity import ActivityService, graph_refs
 from harbor_ledger_memory.services.embeddings import (
     EmbeddingService,
@@ -41,7 +41,7 @@ from harbor_ledger_memory.services.live_traversal import (
     NullLiveTraversalPublisher,
     TraversalEvent,
 )
-from harbor_ledger_memory.vault.boundary import VaultBoundary
+from harbor_ledger_memory.vault.boundary import AdmittedFileSnapshot, VaultBoundary
 from harbor_ledger_memory.vault.parser import parse_note_bytes
 
 logger = logging.getLogger(__name__)
@@ -196,7 +196,15 @@ class ScanService:
                 and previous.file_mtime_ns == snapshot.file_mtime_ns
             ):
                 parsed = _parsed_from_note(previous)
-                parsed_files.append((identity, parsed, previous.content_hash, snapshot.file_size, snapshot.file_mtime_ns))
+                parsed_files.append(
+                    (
+                        identity,
+                        parsed,
+                        previous.content_hash,
+                        snapshot.file_size,
+                        snapshot.file_mtime_ns,
+                    )
+                )
                 unchanged_paths.add(identity)
                 continue
             if snapshot.content is None:
@@ -246,8 +254,12 @@ class ScanService:
             if identity in stat_reused:
                 rows = previous_link_rows[identity]
                 link_rows[identity] = rows
-                broken_links += sum(row["resolution_status"] == "broken" for row in rows)
-                ambiguous_links += sum(row["resolution_status"] == "ambiguous" for row in rows)
+                broken_links += sum(
+                    row["resolution_status"] == "broken" for row in rows
+                )
+                ambiguous_links += sum(
+                    row["resolution_status"] == "ambiguous" for row in rows
+                )
                 diagnostics.extend(
                     ScanDiagnostic(diagnostic.code, diagnostic.message, identity,
                                    diagnostic.severity, diagnostic.line)
@@ -509,7 +521,7 @@ class ScanService:
             known = {path for (path,) in session.execute(select(Note.path))}
             if not paths or any(path not in known for path in paths):
                 raise FullScanRequired("full scan required: unknown or empty path set")
-            snapshots = []
+            snapshots: list[AdmittedFileSnapshot] = []
             for value in dict.fromkeys(paths):
                 try:
                     identity = self.boundary.validate_identity(value)
@@ -518,10 +530,10 @@ class ScanService:
                     snapshots.append(self.boundary.read_file(identity))
                 except Exception as exc:
                     raise FullScanRequired(f"full scan required for {value}") from exc
-            hashes = {
-                s.path.as_posix(): hashlib.sha256(s.content).hexdigest()
-                for s in snapshots
-            }
+            hashes: dict[str, str] = {}
+            for s in snapshots:
+                assert s.content is not None
+                hashes[s.path.as_posix()] = hashlib.sha256(s.content).hexdigest()
             old_hashes = {
                 path: digest
                 for path, digest in session.execute(
@@ -559,11 +571,13 @@ class ScanService:
             diagnostics: list[ScanDiagnostic] = []
             link_rows: dict[str, list[dict[str, Any]]] = {}
             broken = ambiguous = 0
-            parsed_rows = []
+            parsed_rows: list[tuple[AdmittedFileSnapshot, ParsedNote, str]] = []
             for snapshot in changed:
                 path = snapshot.path.as_posix()
-                parsed = parse_note_bytes(snapshot.content, snapshot.path)
-                rows = []
+                raw = snapshot.content
+                assert raw is not None
+                parsed = parse_note_bytes(raw, snapshot.path)
+                rows: list[dict[str, Any]] = []
                 for link in parsed.wikilinks:
                     resolution = resolve_target(
                         link.target,
@@ -589,7 +603,10 @@ class ScanService:
                                 code,
                                 f"link target does not resolve: {link.target}"
                                 if resolution.status == "broken"
-                                else f"link target resolves to multiple notes: {link.target}",
+                                else (
+                                    f"link target resolves to multiple notes: "
+                                    f"{link.target}"
+                                ),
                                 path,
                             )
                         )
@@ -719,7 +736,8 @@ class ScanService:
             logger.exception("incremental scan activity notification failed")
 
     def reconcile_embeddings(self, *, batch_size: int = 32) -> int:
-        """Fill missing vectors in bounded batches, validating snapshots before write."""
+        """Fill missing vectors in bounded batches, validating snapshots before
+        write."""
         if batch_size < 1:
             raise ValueError("batch_size must be positive")
         model = self._embedding_model_identity(defer=False)
@@ -925,7 +943,7 @@ def _parse_diagnostics(
 
 def _parsed_from_note(note: Note) -> ParsedNote:
     """Rebuild parser output from a row whose source stat identity is unchanged."""
-    from harbor_ledger_memory.domain.models import Frontmatter, Heading, Wikilink
+    from harbor_ledger_memory.domain.models import Frontmatter, Wikilink
 
     metadata = json.loads(note.frontmatter_json)
     frontmatter = Frontmatter.model_validate(metadata)
@@ -934,8 +952,26 @@ def _parsed_from_note(note: Note) -> ParsedNote:
         content=note.content,
         frontmatter=frontmatter,
         headings=(),
-        wikilinks=tuple(Wikilink(raw=link.raw, target=link.normalized_target or link.raw, alias=link.alias, heading=link.heading, block_id=link.block_id) for link in note.links),
-        diagnostics=tuple(ParseDiagnostic(code=d.code, message=d.message, severity=d.severity, line=d.line) for d in note.diagnostics if not d.code.startswith("link.")),
+        wikilinks=tuple(
+            Wikilink(
+                raw=link.raw,
+                target=link.normalized_target or link.raw,
+                alias=link.alias,
+                heading=link.heading,
+                block_id=link.block_id,
+            )
+            for link in note.links
+        ),
+        diagnostics=tuple(
+            ParseDiagnostic(
+                code=d.code,
+                message=d.message,
+                severity=cast(Literal["info", "warning", "error"], d.severity),
+                line=d.line,
+            )
+            for d in note.diagnostics
+            if not d.code.startswith("link.")
+        ),
     )
 
 

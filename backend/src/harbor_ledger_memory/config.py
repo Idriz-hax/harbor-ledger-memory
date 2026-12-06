@@ -7,8 +7,8 @@ import json
 import os
 import re
 import tempfile
-from datetime import time
 import tomllib
+from datetime import time
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast
@@ -101,8 +101,12 @@ class MemorySettings(BaseSettings):
     embedding_api_key: str | None = Field(
         default=None, validation_alias="HLM_EMBEDDING_API_KEY"
     )
-    daily_consistency_scan_hours: int = Field(default=24, validation_alias="HLM_DAILY_CONSISTENCY_SCAN_HOURS")
-    daily_consistency_scan_time: str = Field(default="03:00", validation_alias="HLM_DAILY_CONSISTENCY_SCAN_TIME")
+    daily_consistency_scan_hours: int = Field(
+        default=24, validation_alias="HLM_DAILY_CONSISTENCY_SCAN_HOURS"
+    )
+    daily_consistency_scan_time: str = Field(
+        default="03:00", validation_alias="HLM_DAILY_CONSISTENCY_SCAN_TIME"
+    )
 
     @field_validator("daily_consistency_scan_hours")
     @classmethod

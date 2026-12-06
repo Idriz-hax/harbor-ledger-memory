@@ -133,12 +133,16 @@ class EmbeddingService:
     def _load_model(self) -> Any:
         with _MODEL_LOCK:
             if self._model_name not in _MODEL_CACHE:
-                sentence_transformers = cast(Any, import_module("sentence_transformers"))
+                sentence_transformers = cast(
+                    Any, import_module("sentence_transformers")
+                )
                 try:
                     # Prefer the local cache so a warm deployment never depends on
                     # the Hugging Face Hub being reachable or authenticated.
-                    _MODEL_CACHE[self._model_name] = sentence_transformers.SentenceTransformer(
-                        self._model_name, local_files_only=True
+                    _MODEL_CACHE[self._model_name] = (
+                        sentence_transformers.SentenceTransformer(
+                            self._model_name, local_files_only=True
+                        )
                     )
                 except Exception:
                     # Not cached yet: fall back to a normal load (may download once).
@@ -146,8 +150,8 @@ class EmbeddingService:
                         "Embedding model %r not in local cache; loading from the Hub",
                         self._model_name,
                     )
-                    _MODEL_CACHE[self._model_name] = sentence_transformers.SentenceTransformer(
-                        self._model_name
+                    _MODEL_CACHE[self._model_name] = (
+                        sentence_transformers.SentenceTransformer(self._model_name)
                     )
             return _MODEL_CACHE[self._model_name]
 
