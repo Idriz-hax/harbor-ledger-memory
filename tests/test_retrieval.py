@@ -739,3 +739,52 @@ class TestTermSalience:
 
         assert candidates, "expected at least one candidate"
         assert candidates[0].path == "AI/infra/llama-swap.md"
+
+
+# ---------------------------------------------------------------------------
+# Path admission memo — the filter is a pure predicate, checked once per path
+# ---------------------------------------------------------------------------
+
+
+def test_path_filter_is_memoised_per_service(tmp_path: Path) -> None:
+    """seeds() re-checks every catalog path up to three times per query.
+
+    The admission verdict is a pure predicate over the path string, so it
+    is memoised per service: no path is handed to the filter twice, across
+    any number of queries on the same instance.
+    """
+    _, session = _make_session(tmp_path)
+    _seed_notes(
+        session,
+        [
+            {
+                "path": "Public/a.md",
+                "title": "Alpha",
+                "content": "first note",
+                "summary": "alpha",
+            },
+            {
+                "path": "Public/sub/b.md",
+                "title": "Beta",
+                "content": "second note",
+                "summary": "beta",
+            },
+        ],
+    )
+    calls: dict[str, int] = {}
+
+    def counting_filter(path: str) -> bool:
+        calls[path] = calls.get(path, 0) + 1
+        return not path.startswith("Private/")
+
+    service = HybridRetrievalService(
+        session,
+        _SETTINGS,
+        memory_settings=MemorySettings(embedding_model=None),
+        path_filter=counting_filter,
+    )
+    service.seeds("alpha")
+    service.seeds("beta")
+    assert calls, "the filter should have run at least once"
+    repeated = {path: count for path, count in calls.items() if count > 1}
+    assert not repeated, f"paths re-checked after memoisation: {repeated}"

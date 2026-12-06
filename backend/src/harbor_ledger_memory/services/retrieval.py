@@ -19,7 +19,7 @@ from harbor_ledger_memory.domain.retrieval import QuerySettings, SeedCandidate
 from harbor_ledger_memory.services.embeddings import (
     EmbeddingService,
     RemoteEmbeddingService,
-    cosine_similarity,
+    batched_cosine_similarity,
     effective_embedding_model,
 )
 from harbor_ledger_memory.services.search import plain_tokens, quote_fts_token
@@ -36,6 +36,8 @@ _EMBEDDING_WEIGHT = 0.60
 # undiscriminating as a stopword (the user's own name, "server", ...) and
 # cannot justify pulling an activation-only note into a context package.
 _GATE_MAX_DF_RATIO = 0.10
+# Path-admission memo ceiling: the catalog is bounded well below this.
+_ADMISSION_CACHE_MAX = 20000
 
 
 def _normalize_fts_scores(scores: list[float]) -> dict[int, float]:
@@ -147,6 +149,26 @@ class HybridRetrievalService:
         self._settings = settings or QuerySettings()
         self._memory_settings = memory_settings or MemorySettings()
         self._path_filter = path_filter
+        self._admission_cache: dict[str, bool] = {}
+
+    def _admitted(self, path: str) -> bool:
+        """Return whether *path* passes the configured path filter.
+
+        The filter is a pure predicate over the path string for the
+        lifetime of this service (folder rules are frozen when the
+        boundary is constructed), so the verdict is memoised: the same
+        catalog path is otherwise re-checked up to three times per query.
+        The cache is bounded; once full, new paths bypass it (no eviction).
+        """
+        if self._path_filter is None:
+            return True
+        cached = self._admission_cache.get(path)
+        if cached is not None:
+            return cached
+        admitted = self._path_filter(path)
+        if len(self._admission_cache) < _ADMISSION_CACHE_MAX:
+            self._admission_cache[path] = admitted
+        return admitted
 
     def seeds(
         self,
@@ -182,7 +204,7 @@ class HybridRetrievalService:
         fts_results: list[tuple[str, float]] = [
             (str(row["path"]), float(row["score"]))
             for row in fts_rows
-            if self._path_filter is None or self._path_filter(str(row["path"]))
+            if self._admitted(str(row["path"]))
         ]
         fts_paths = {path for path, _ in fts_results}
         fts_score_map: dict[str, float] = {}
@@ -205,7 +227,7 @@ class HybridRetrievalService:
         tag_match_paths: set[str] = set()
         for row in all_notes:
             path = str(row[0])
-            if self._path_filter is not None and not self._path_filter(path):
+            if not self._admitted(path):
                 continue
             if path in fts_paths:
                 continue
@@ -231,9 +253,7 @@ class HybridRetrievalService:
                 )
             }
         if active_project:
-            if active_note is not None and (
-                self._path_filter is None or self._path_filter(active_note)
-            ):
+            if active_note is not None and self._admitted(active_note):
                 active_project_paths.add(active_note)
 
         # --- Phase 3: Bulk-load all candidate notes from catalog ---
@@ -241,15 +261,13 @@ class HybridRetrievalService:
             fts_paths
             | tag_match_paths
             | active_project_paths
-            | {
-                path
-                for path in recent_paths_for_project
-                if self._path_filter is None or self._path_filter(path)
-            }
+            | {path for path in recent_paths_for_project if self._admitted(path)}
         )
         # --- Embedding lookup (optional semantic signal) ---
-        embedding_map: dict[str, tuple[float, ...]] = {}
-        query_vector: tuple[float, ...] | None = None
+        # Similarities for the whole admitted corpus are computed in one
+        # batched pass (a numpy matmul when available) instead of per
+        # candidate inside the scoring loop.
+        embedding_map: dict[str, float] = {}
         emb_model = effective_embedding_model(
             self._memory_settings.embedding_model,
             backend=self._memory_settings.embedding_backend,
@@ -273,16 +291,19 @@ class HybridRetrievalService:
                         )
                     else:
                         embedding_svc = EmbeddingService(emb_model)
-                    query_vector = embedding_svc.encode(query[:_MAX_QUERY_LENGTH])
-                    embedding_map = {
-                        row[0]: embedding_svc.from_blob(row[1])
+                    admitted_rows = [
+                        (str(row[0]), bytes(row[1]))
                         for row in emb_rows
-                        if self._path_filter is None or self._path_filter(row[0])
-                    }
-                    candidate_paths.update(embedding_map)
+                        if self._admitted(str(row[0]))
+                    ]
+                    embedded_paths = {path for path, _blob in admitted_rows}
+                    embedding_map = batched_cosine_similarity(
+                        embedding_svc.encode(query[:_MAX_QUERY_LENGTH]),
+                        admitted_rows,
+                    )
+                    candidate_paths.update(embedded_paths)
                 except Exception:
                     embedding_map = {}
-                    query_vector = None
 
         if not candidate_paths:
             return ()
@@ -291,7 +312,7 @@ class HybridRetrievalService:
         candidate_notes = {
             note.path: note
             for note in self._session.scalars(notes_stmt)
-            if self._path_filter is None or self._path_filter(note.path)
+            if self._admitted(note.path)
         }
 
         # --- Phase 4: Score each candidate ---
@@ -358,12 +379,12 @@ class HybridRetrievalService:
                 score += boost
                 reasons.append(f"Short-term cache (+{boost:.2f})")
 
-            # Semantic similarity
-            if query_vector is not None and path in embedding_map:
-                similarity = cosine_similarity(query_vector, embedding_map[path])
-                if similarity > 0.0:
-                    score += _EMBEDDING_WEIGHT * similarity
-                    reasons.append(f"Semantic similarity ({similarity:.2f})")
+            # Semantic similarity (precomputed in one batched pass above;
+            # the map only holds positive similarities)
+            similarity = embedding_map.get(path)
+            if similarity is not None:
+                score += _EMBEDDING_WEIGHT * similarity
+                reasons.append(f"Semantic similarity ({similarity:.2f})")
 
             if score > 0:
                 candidates.append((path, score, reasons))

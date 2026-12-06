@@ -8,6 +8,7 @@ import math
 import struct
 import threading
 import urllib.request
+from collections.abc import Iterable
 from importlib import import_module
 from typing import Any, cast
 
@@ -49,6 +50,84 @@ def cosine_similarity(a: tuple[float, ...], b: tuple[float, ...]) -> float:
     if norm_a == 0.0 or norm_b == 0.0:
         return 0.0
     return dot / (norm_a * norm_b)
+
+
+def _optional_numpy() -> Any:
+    """Return the :mod:`numpy` module when importable, else ``None``.
+
+    numpy ships with the optional ``embeddings`` extra (via
+    sentence-transformers); base installs without it keep working through
+    the pure-Python fallback in :func:`batched_cosine_similarity`.
+    """
+    try:
+        import numpy
+
+        return numpy
+    except ImportError:
+        return None
+
+
+# Resolved once at import time; tests monkeypatch this to force the fallback.
+_NP: Any = _optional_numpy()
+
+
+def batched_cosine_similarity(
+    query_vector: tuple[float, ...],
+    rows: Iterable[tuple[str, bytes]],
+) -> dict[str, float]:
+    """Cosine similarities of one query vector against stored embedding rows.
+
+    *rows* yields ``(path, blob)`` pairs where *blob* is a little-endian
+    float32 array in :meth:`EmbeddingService.to_blob` format.  Returns
+    ``{path: similarity}`` for rows with a positive similarity — the same
+    values :func:`cosine_similarity` would return per pair, computed with
+    a single numpy matmul when numpy is importable and with the pure-Python
+    per-pair loop otherwise.
+    """
+    materialized = list(rows)
+    if not materialized:
+        return {}
+
+    dim = len(query_vector)
+    numpy = _NP
+    if (
+        numpy is None
+        or dim == 0
+        or any(len(blob) != dim * 4 for _path, blob in materialized)
+    ):
+        # No numpy (base install), an empty query vector, or a degenerate
+        # mixed-dimension corpus: keep the per-pair zip semantics.
+        similarities: dict[str, float] = {}
+        for path, blob in materialized:
+            vector = struct.unpack(f"<{len(blob) // 4}f", blob)
+            similarity = cosine_similarity(query_vector, vector)
+            if similarity > 0.0:
+                similarities[path] = similarity
+        return similarities
+
+    paths = [path for path, _blob in materialized]
+    matrix = (
+        numpy.frombuffer(
+            b"".join(blob for _path, blob in materialized), dtype="<f4"
+        )
+        .reshape(len(materialized), dim)
+        .astype(numpy.float64)
+    )
+    query = numpy.asarray(query_vector, dtype=numpy.float64)
+    query_norm = float(numpy.linalg.norm(query))
+    if query_norm == 0.0:
+        return {}
+
+    dots = matrix @ query
+    row_norms = numpy.linalg.norm(matrix, axis=1)
+    scaled = numpy.zeros_like(dots)
+    nonzero = row_norms > 0.0
+    scaled[nonzero] = dots[nonzero] / (row_norms[nonzero] * query_norm)
+    similarities: dict[str, float] = {}
+    for path, similarity in zip(paths, scaled.tolist()):
+        if similarity > 0.0:
+            similarities[path] = similarity
+    return similarities
 
 
 def embedding_runtime_available() -> bool:
@@ -278,6 +357,7 @@ def build_embedding_service(
 __all__ = [
     "EmbeddingService",
     "RemoteEmbeddingService",
+    "batched_cosine_similarity",
     "build_embedding_service",
     "cosine_similarity",
     "embeddable_text",
