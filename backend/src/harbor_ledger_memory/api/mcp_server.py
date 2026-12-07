@@ -11,6 +11,7 @@ for the process lifetime.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict
 from pathlib import PurePosixPath
 from typing import Literal
@@ -121,9 +122,11 @@ def build_mcp_server(
             "neighbours to explore the link graph, and scan to rebuild the "
             "index after vault changes. After query, read selected paths with "
             "read_note or read_notes (up to 10 explicit paths; independent "
-            "results, no automatic expansion). Retain query's trace_id "
-            "using feedback to submit selected admitted paths as relevant or "
-            "irrelevant."
+            "results, no automatic expansion). For raw-text work beside "
+            "semantic search, use vault_grep to regex-search live note "
+            "content and vault_list to enumerate readable note paths. "
+            "Retain query's trace_id using feedback to submit selected "
+            "admitted paths as relevant or irrelevant."
         ),
     )
 
@@ -131,6 +134,21 @@ def build_mcp_server(
         """Open a catalog session for a single tool call (mirrors the REST routes)."""
         engine = create_database(settings.database_url)
         return engine, CatalogSession(bind=engine)
+
+    def _vault_prefix(prefix: str) -> PurePosixPath | None:
+        """Validate an optional vault-relative prefix filter.
+
+        Returns ``None`` for an empty or root prefix (match everything);
+        raises :class:`ToolError` when the prefix escapes the index root.
+        """
+        cleaned = prefix.strip()
+        if not cleaned or cleaned == ".":
+            return None
+        boundary = VaultBoundary(settings)
+        try:
+            return boundary.validate_identity(PurePosixPath(cleaned))
+        except (ValueError, VaultPathError) as exc:
+            raise ToolError(f"invalid prefix '{cleaned}'") from exc
 
     @mcp.tool()
     def query(  # pyright: ignore[reportUnusedFunction]
@@ -460,6 +478,121 @@ def build_mcp_server(
             )
             for path in paths
         ]
+
+    @mcp.tool()
+    def vault_list(prefix: str = "", limit: int = 200) -> str:  # pyright: ignore[reportUnusedFunction]
+        """List readable Markdown note paths in the vault (raw surface).
+
+        Args:
+            prefix: Optional vault-relative folder prefix to filter by.
+            limit: Maximum number of paths to return (default 200).
+
+        Returns:
+            JSON with the matching note paths (sorted), their count, and
+            whether the result was truncated by the limit. Only paths this
+            token can read are listed.
+        """
+        policy = _policy()
+        scope = _scope()
+        boundary = VaultBoundary(settings)
+        prefix_filter = _vault_prefix(prefix)
+        paths: list[str] = []
+        truncated = False
+        for snapshot in boundary.iter_admitted_snapshots(include_content=False):
+            if not policy.can_read(snapshot.path.as_posix()):
+                continue
+            if prefix_filter is not None and not snapshot.path.is_relative_to(
+                prefix_filter
+            ):
+                continue
+            if len(paths) >= limit:
+                truncated = True
+                break
+            paths.append(snapshot.path.as_posix())
+        activity_service.record(
+            "memory_access",
+            {
+                "action": "vault_list",
+                "prefix": prefix,
+                "tool": "vault_list",
+                "scope_kind": scope.scope_kind,
+                "scope_id": scope.scope_id,
+            },
+        )
+        return json.dumps(
+            {"paths": paths, "count": len(paths), "truncated": truncated},
+            indent=2,
+        )
+
+    @mcp.tool()
+    def vault_grep(  # pyright: ignore[reportUnusedFunction]
+        pattern: str, prefix: str = "", limit: int = 50
+    ) -> str:
+        """Regex-search the raw content of readable Markdown notes.
+
+        Args:
+            pattern: Regular expression to search for in note text.
+            prefix: Optional vault-relative folder prefix to search within.
+            limit: Maximum number of matching lines to return (default 50).
+
+        Returns:
+            JSON with the matching lines (path, 1-based line number, and the
+            matched line text), their count, and whether the result was
+            truncated. Searches live vault files, not the catalog index.
+        """
+        policy = _policy()
+        scope = _scope()
+        boundary = VaultBoundary(settings)
+        prefix_filter = _vault_prefix(prefix)
+        try:
+            compiled = re.compile(pattern)
+        except re.error as exc:
+            raise ToolError(f"invalid pattern: {exc}") from exc
+        matches: list[dict[str, object]] = []
+        truncated = False
+        for snapshot in boundary.iter_admitted_snapshots(include_content=True):
+            if snapshot.content is None:
+                continue
+            if not policy.can_read(snapshot.path.as_posix()):
+                continue
+            if prefix_filter is not None and not snapshot.path.is_relative_to(
+                prefix_filter
+            ):
+                continue
+            try:
+                text = snapshot.content.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            for line_number, line in enumerate(text.splitlines(), start=1):
+                if compiled.search(line):
+                    if len(matches) >= limit:
+                        truncated = True
+                        break
+                    matches.append(
+                        {
+                            "path": snapshot.path.as_posix(),
+                            "line": line_number,
+                            "text": line,
+                        }
+                    )
+            if truncated:
+                break
+        activity_service.record(
+            "memory_access",
+            {
+                "action": "vault_grep",
+                "pattern": pattern,
+                "prefix": prefix,
+                "tool": "vault_grep",
+                "scope_kind": scope.scope_kind,
+                "scope_id": scope.scope_id,
+            },
+        )
+        return json.dumps(
+            {"matches": matches, "count": len(matches), "truncated": truncated},
+            indent=2,
+            ensure_ascii=False,
+        )
 
     @mcp.tool()
     def scan() -> str:  # pyright: ignore[reportUnusedFunction]
