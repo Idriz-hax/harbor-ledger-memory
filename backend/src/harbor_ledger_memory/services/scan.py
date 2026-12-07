@@ -326,19 +326,31 @@ class ScanService:
         # Deferred startup needs the configured identity to retain valid vectors,
         # but must not probe or initialize the optional runtime.
         emb_model = self._embedding_model_identity(defer=defer_embeddings)
-        preserved_embeddings = {
-            path: (blob, created_at)
-            for path, blob, created_at in session.execute(
-                select(
-                    NoteEmbedding.note_path,
-                    NoteEmbedding.embedding_blob,
-                    NoteEmbedding.created_at,
-                ).where(NoteEmbedding.model_name == emb_model)
+        # Preserve embeddings for unchanged notes. The model filter applies
+        # only when the caller knows the active model: write-path rescans
+        # (vault_mutations) carry no model, and a ``model_name == None``
+        # filter would match nothing, so the FK cascade from the note
+        # rebuild below would wipe every vector (2026-12-08 incident).
+        # Preserved rows keep their original model_name, so vectors from
+        # other models survive untouched.
+        preserved_embeddings: dict[str, list[tuple[bytes, str, str]]] = {}
+        for path, blob, created_at, row_model in session.execute(
+            select(
+                NoteEmbedding.note_path,
+                NoteEmbedding.embedding_blob,
+                NoteEmbedding.created_at,
+                NoteEmbedding.model_name,
             )
-            if emb_model
-            and path in vault_hashes
-            and previous_hashes.get(path) == vault_hashes[path]
-        }
+        ):
+            if path not in vault_hashes:
+                continue
+            if previous_hashes.get(path) != vault_hashes[path]:
+                continue
+            if emb_model is not None and row_model != emb_model:
+                continue
+            preserved_embeddings.setdefault(path, []).append(
+                (blob, created_at, row_model)
+            )
         added_paths = tuple(
             sorted(path for path in vault_hashes if path not in previous_hashes)
         )
@@ -428,15 +440,15 @@ class ScanService:
                 if identity in unchanged_paths:
                     note.title = previous_notes[identity].title
                 if identity in preserved_embeddings:
-                    blob, created_at = preserved_embeddings[identity]
-                    session.add(
-                        NoteEmbedding(
-                            note_path=identity,
-                            embedding_blob=blob,
-                            model_name=emb_model,
-                            created_at=created_at,
+                    for blob, created_at, row_model in preserved_embeddings[identity]:
+                        session.add(
+                            NoteEmbedding(
+                                note_path=identity,
+                                embedding_blob=blob,
+                                model_name=row_model,
+                                created_at=created_at,
+                            )
                         )
-                    )
                 else:
                     text = embeddable_text(note.title, note.summary, note.content)
                     if text is not None:

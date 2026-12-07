@@ -628,7 +628,55 @@ def test_full_scan_reuses_only_unchanged_matching_embeddings(
         }
         service._embedding_model = None
         service.full_scan()
-        assert session.scalars(select(NoteEmbedding)).all() == []
+        # A model-less rescan preserves the existing vectors (write-path
+        # rescans must not wipe them); see the dedicated regression test.
+        rows = session.scalars(select(NoteEmbedding)).all()
+        assert {row.model_name for row in rows} == {"other-model"}
+        assert len(rows) == 4
+    finally:
+        service._session.close()
+
+
+def test_write_path_rescan_without_model_preserves_vectors(
+    tmp_path: Path, monkeypatch, mock_embedding_runtime: None
+) -> None:
+    """A rescan whose service carries no embedding model must not wipe vectors.
+
+    vault_mutations.py builds its post-write ScanService with
+    ``embedding_model=None``; the preserved-embedding filter then matched
+    nothing (``model_name == None``), so the FK cascade from
+    ``delete(Note)`` wiped every vector and the reconcile worker had to
+    re-embed them in batches — the live catalog oscillated between 0 and 32
+    embeddings and never accumulated (2026-12-08 incident).
+    """
+    ai = tmp_path / "AI"
+    ai.mkdir()
+    for name in ("one", "two"):
+        (ai / f"{name}.md").write_text(f"# {name} content long enough\n")
+    monkeypatch.setattr(scan_module, "EmbeddingService", FakeEmbeddingService)
+    monkeypatch.setattr(scan_module, "effective_embedding_model", lambda model: model)
+    settings = Settings(
+        vault_path=tmp_path,
+        database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
+        memory=MemorySettings(embedding_model="test-model"),
+    )
+    service = ScanService.from_settings(settings)
+    try:
+        service.full_scan()
+        session = service._session
+        before = {
+            row.note_path: (row.embedding_blob, row.model_name, row.created_at)
+            for row in session.scalars(select(NoteEmbedding))
+        }
+        assert before
+        # The write path constructs its rescan service without a model.
+        write_service = ScanService(VaultBoundary(settings), session)
+        write_service.full_scan()
+        after = {
+            row.note_path: (row.embedding_blob, row.model_name, row.created_at)
+            for row in session.scalars(select(NoteEmbedding))
+        }
+        assert after == before
     finally:
         service._session.close()
 
