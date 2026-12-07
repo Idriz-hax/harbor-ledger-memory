@@ -1,5 +1,8 @@
 """Shared pytest configuration for the project tests."""
 
+import os
+import pwd
+import shutil
 import tempfile
 import time
 import uuid
@@ -22,6 +25,30 @@ from harbor_ledger_memory.vault.boundary import VaultBoundary
 
 #: Where relative database URLs (e.g. the default ``data/memory.db``) resolve.
 _LIVE_CONFIG_ROOT = Path.home() / ".config" / "harbor-ledger-memory"
+
+
+def resolve_uv() -> str:
+    """Locate the ``uv`` binary for wheel-building tests.
+
+    PATH first, then common install locations. Not every agent shell has
+    the directory holding ``uv`` on PATH (on this host it lives in
+    ``~/.hermes/bin``), and resolving it explicitly keeps these tests
+    environment-independent. The real home comes from the password
+    database so a test that overrides ``HOME`` does not break the
+    fallback lookup.
+    """
+    found = shutil.which("uv")
+    if found:
+        return found
+    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    for candidate in (
+        real_home / ".hermes" / "bin" / "uv",
+        real_home / ".local" / "bin" / "uv",
+        Path("/usr/local/bin/uv"),
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    raise AssertionError("uv not found on PATH or in common install locations")
 
 
 @pytest.fixture(autouse=True)

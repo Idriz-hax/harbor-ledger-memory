@@ -4,6 +4,8 @@ import subprocess
 from pathlib import Path
 from zipfile import ZipFile
 
+from conftest import resolve_uv
+
 
 def test_wheel_contains_every_source_migration(tmp_path: Path) -> None:
     """A built wheel must include each migration present in the source tree."""
@@ -13,7 +15,7 @@ def test_wheel_contains_every_source_migration(tmp_path: Path) -> None:
     wheel_dir.mkdir()
 
     subprocess.run(
-        ["uv", "build", "--wheel", "--out-dir", str(wheel_dir)],
+        [resolve_uv(), "build", "--wheel", "--out-dir", str(wheel_dir)],
         cwd=project_root,
         check=True,
     )

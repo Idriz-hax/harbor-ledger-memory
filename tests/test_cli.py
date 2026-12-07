@@ -9,6 +9,7 @@ import click
 import pytest
 from typer.testing import CliRunner
 
+from conftest import resolve_uv
 from harbor_ledger_memory import cli
 from harbor_ledger_memory.cli import app
 from harbor_ledger_memory.config import (
@@ -29,7 +30,7 @@ def isolate_opencode_profile(monkeypatch, tmp_path_factory):
 def build_wheel(destination: Path) -> Path:
     project_root = Path(__file__).resolve().parents[1]
     subprocess.run(
-        ["uv", "build", "--wheel", "--out-dir", str(destination)],
+        [resolve_uv(), "build", "--wheel", "--out-dir", str(destination)],
         cwd=project_root,
         check=True,
     )
