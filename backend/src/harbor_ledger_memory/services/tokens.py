@@ -309,7 +309,11 @@ class TokenService:
                 created_at=_timestamp(),
             )
             self._session.add(row)
-            self._session.commit()
+            try:
+                self._session.commit()
+            except Exception:
+                self._session.rollback()
+                raise
             record = _record_from_row(row)
         if activity is not None:
             activity.record(
@@ -393,7 +397,11 @@ class TokenService:
                 row.approve_own_proposals = approve_own_proposals
             if set_agent_principal:
                 row.agent_principal = agent_principal
-            self._session.commit()
+            try:
+                self._session.commit()
+            except Exception:
+                self._session.rollback()
+                raise
             record = _record_from_row(row)
         if activity is not None:
             activity.record(
@@ -450,7 +458,11 @@ class TokenService:
             was_active = row.revoked_at is None
             if was_active:
                 row.revoked_at = _timestamp()
-                self._session.commit()
+                try:
+                    self._session.commit()
+                except Exception:
+                    self._session.rollback()
+                    raise
             record = _record_from_row(row)
         if activity is not None and was_active:
             activity.record(
@@ -480,7 +492,14 @@ class TokenService:
             if row is None:
                 return None
             self._touch_last_used(row)
-            self._session.commit()
+            try:
+                self._session.commit()
+            except Exception:
+                # Best-effort bookkeeping: a locked-DB blip on the
+                # last_used_at write must not fail authentication, and the
+                # rollback keeps the shared session from staying poisoned
+                # (a pending-rollback session 500s every later request).
+                self._session.rollback()
             return _record_from_row(row)
 
     def backfill_legacy_tokens(
@@ -497,7 +516,11 @@ class TokenService:
                 scopes = _scopes_from_json(row.scopes)
                 row.rules = rules_json
                 row.admin = True if "admin" in scopes else bool(row.admin)
-            self._session.commit()
+            try:
+                self._session.commit()
+            except Exception:
+                self._session.rollback()
+                raise
             return len(rows)
 
     def replace_active_rules(self, rules: Sequence[FolderRule]) -> int:

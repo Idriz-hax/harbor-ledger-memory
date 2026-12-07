@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -503,3 +504,37 @@ def test_update_records_activity_event(tmp_path: Path) -> None:
         assert activity.events == []
     finally:
         service.close()
+
+
+def test_verify_survives_locked_db_during_bookkeeping(tmp_path: Path) -> None:
+    """A locked-DB blip on the ``last_used_at`` write must not break auth.
+
+    2026-12-08 incident: one ``database is locked`` flush left the shared
+    token session in a pending-rollback state, so every later request —
+    including /health and MCP initialize — 500'd until the service restarted.
+    """
+    db = tmp_path / "tokens.db"
+    url = f"sqlite:///{db}"
+    TokenService(url).close()  # apply migrations once
+    engine = create_engine(
+        url, connect_args={"timeout": 0.05, "check_same_thread": False}
+    )
+    service = TokenService(engine)
+    try:
+        _record, plaintext = service.create("hot-path")
+        blocker = sqlite3.connect(db, isolation_level=None, timeout=0)
+        blocker.execute("BEGIN IMMEDIATE")  # hold the SQLite write lock
+        try:
+            # The bookkeeping UPDATE collides with the held lock; auth must
+            # still resolve the token instead of raising.
+            record = service.verify(plaintext)
+        finally:
+            blocker.rollback()
+            blocker.close()
+        assert record is not None
+        # The session must be clean afterwards: the next verify commits.
+        again = service.verify(plaintext)
+        assert again is not None
+    finally:
+        service.close()
+        engine.dispose()
