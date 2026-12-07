@@ -2,6 +2,9 @@
 
 from contextlib import contextmanager
 from pathlib import Path
+from typing import cast
+
+from fastapi import FastAPI
 
 from conftest import authed_client, wait_for_initial_scan
 from harbor_ledger_memory.config import Settings
@@ -10,7 +13,7 @@ from harbor_ledger_memory.config import Settings
 @contextmanager
 def indexed_client(settings: Settings):
     with authed_client(settings) as client:
-        wait_for_initial_scan(client.app)
+        wait_for_initial_scan(cast(FastAPI, client.app))
         yield client
 
 

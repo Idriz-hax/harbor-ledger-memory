@@ -241,7 +241,7 @@ def build_mcp_server(
             engine.dispose()
 
     @mcp.tool()
-    def marks_list() -> str:
+    def marks_list() -> str:  # pyright: ignore[reportUnusedFunction]
         """List explicit marks owned by the authenticated token scope."""
         scope = _scope()
         policy = _policy()
@@ -264,7 +264,7 @@ def build_mcp_server(
             engine.dispose()
 
     @mcp.tool()
-    def mark_pin(trace_id: str, path: str) -> str:
+    def mark_pin(trace_id: str, path: str) -> str:  # pyright: ignore[reportUnusedFunction]
         """Pin one readable indexed path for an owned trace."""
         policy = _policy()
         if not policy.has_any_write():
@@ -289,7 +289,7 @@ def build_mcp_server(
             engine.dispose()
 
     @mcp.tool()
-    def marks_reset() -> str:
+    def marks_reset() -> str:  # pyright: ignore[reportUnusedFunction]
         """Reset explicit marks owned by the authenticated token scope."""
         policy = _policy()
         if not policy.has_any_write():

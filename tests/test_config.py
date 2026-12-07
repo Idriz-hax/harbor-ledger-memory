@@ -198,7 +198,7 @@ def test_embedding_model_default_is_none() -> None:
 
 
 def test_embedding_model_can_be_set() -> None:
-    s = MemorySettings(HLM_EMBEDDING_MODEL="all-MiniLM-L6-v2")
+    s = MemorySettings(embedding_model="all-MiniLM-L6-v2")
     assert s.embedding_model == "all-MiniLM-L6-v2"
 
 
@@ -212,10 +212,12 @@ def test_scope_defaults_to_full_vault_and_reads_allow() -> None:
 def test_folder_rules_use_most_specific_access_and_reject_conflicts() -> None:
     settings = Settings(
         vault_path=Path("."),
-        index_root="Notes",
+        index_root=PurePosixPath("Notes"),
         folder_rules=(
-            FolderRule(path="Notes/Private", access=FolderAccess.DENY),
-            FolderRule(path="Notes/Private/Public", access=FolderAccess.READ),
+            FolderRule(path=PurePosixPath("Notes/Private"), access=FolderAccess.DENY),
+            FolderRule(
+                path=PurePosixPath("Notes/Private/Public"), access=FolderAccess.READ
+            ),
         ),
     )
     assert settings.folder_rules[1].access is FolderAccess.READ
@@ -224,8 +226,8 @@ def test_folder_rules_use_most_specific_access_and_reject_conflicts() -> None:
         Settings(
             vault_path=Path("."),
             folder_rules=(
-                FolderRule(path="Private", access=FolderAccess.DENY),
-                FolderRule(path="Private", access=FolderAccess.READ),
+                FolderRule(path=PurePosixPath("Private"), access=FolderAccess.DENY),
+                FolderRule(path=PurePosixPath("Private"), access=FolderAccess.READ),
             ),
         )
 

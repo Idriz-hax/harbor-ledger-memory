@@ -6,6 +6,7 @@ import hashlib
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from queue import Empty
+from typing import Any
 
 import pytest
 from sqlalchemy import select
@@ -50,7 +51,7 @@ def _build_settings(
     (vault / index_root).mkdir()
     return Settings(
         vault_path=vault,
-        index_root=index_root,
+        index_root=PurePosixPath(index_root),
         folder_rules=folder_rules or (),
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
     )
@@ -373,6 +374,7 @@ class TestProposeWrite:
         )
 
         proposal = service.request_move("AI/old.md", "AI/new.md")
+        assert proposal.proposal_data is not None
         rewrite = proposal.proposal_data["files"]["AI/sub/ref.md"]["content"]
         assert rewrite == (
             "[[AI/new]] [relative](../new.md#heading) [[../new]] "
@@ -546,13 +548,17 @@ class TestAutoWriteManaged:
         proposal = service.request("AI/managed/new.md", "# New")
         assert proposal.status == "applied"
         assert proposal.operation == "create"
-        assert (vault / "AI" / "managed" / "new.md").read_text(encoding="utf-8") == "# New"
+        assert (vault / "AI" / "managed" / "new.md").read_text(
+            encoding="utf-8"
+        ) == "# New"
 
     def test_auto_write_applies_mkdir_immediately(self, tmp_path: Path) -> None:
         settings = _build_settings(
             tmp_path,
             folder_rules=(
-                FolderRule(path=PurePosixPath("AI/managed"), access=FolderAccess.AUTO_WRITE),
+                FolderRule(
+                    path=PurePosixPath("AI/managed"), access=FolderAccess.AUTO_WRITE
+                ),
             ),
         )
         service, vault, _ = _make_service(settings)
@@ -619,7 +625,9 @@ class TestAutoWriteUnmanaged:
         service, vault, _ = _make_service(settings)
         proposal = service.request("AI/managed/brand_new.md", "# New")
         assert proposal.status == "applied"
-        assert (vault / "AI/managed/brand_new.md").read_text(encoding="utf-8") == "# New"
+        assert (vault / "AI/managed/brand_new.md").read_text(
+            encoding="utf-8"
+        ) == "# New"
         assert proposal.operation == "create"
 
     def test_auto_write_uses_content_present_when_requested(
@@ -1127,6 +1135,7 @@ class TestDurableState:
 
         with CatalogSession(bind=engine) as session:
             row = session.get(MemoryWriteProposal, pid)
+            assert row is not None
             assert row.status == "applied"
             assert row.applying_at is not None
 
@@ -1307,7 +1316,7 @@ class TestScanFailureRestore:
         )
 
         real_replace = VaultBoundary.atomic_replace
-        calls: list[dict[str, object]] = []
+        calls: list[dict[str, Any]] = []
 
         def recording_replace(
             self, identity, content, *, expected, validate_current=None
@@ -1555,7 +1564,7 @@ class TestSingleApplyPath:
         from harbor_ledger_memory.vault.boundary import VaultBoundary
 
         real_replace = VaultBoundary.atomic_replace
-        calls: list[dict[str, object]] = []
+        calls: list[dict[str, Any]] = []
 
         def recording_replace(
             self, identity, content, *, expected, validate_current=None
@@ -1669,7 +1678,7 @@ class TestAutoWriteValidator:
         from harbor_ledger_memory.vault.boundary import VaultBoundary
 
         real_replace = VaultBoundary.atomic_replace
-        captured: dict[str, object] = {}
+        captured: dict[str, Any] = {}
 
         def recording_replace(
             self, identity, content, *, expected, validate_current=None
@@ -1737,7 +1746,7 @@ def _install_event_commit_guard(
     """
     real_flush = session.flush
 
-    def guarded_flush(*args: object, **kwargs: object) -> object:
+    def guarded_flush(*args: Any, **kwargs: Any) -> object:
         for obj in list(session.new):
             if isinstance(obj, ActivityEvent) and obj.event_type == event_type:
                 raise RuntimeError(f"injected {event_type} commit failure")
@@ -1944,7 +1953,7 @@ class TestCoherentValidatorSnapshot:
         from harbor_ledger_memory.vault.boundary import VaultBoundary
 
         real_replace = VaultBoundary.atomic_replace
-        captured: dict[str, object] = {}
+        captured: dict[str, Any] = {}
 
         def recording_replace(
             self, identity, content, *, expected, validate_current=None

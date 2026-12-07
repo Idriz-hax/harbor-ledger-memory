@@ -5,6 +5,7 @@ import os
 import tempfile
 from importlib.resources import files
 from pathlib import Path
+from typing import Any, cast
 
 
 def setup(*, hermes_home: Path | None = None) -> Path:
@@ -33,11 +34,12 @@ def setup(*, hermes_home: Path | None = None) -> Path:
             if os.path.exists(temp):
                 os.unlink(temp)
     config = plugin / "config.json"
-    value = {}
+    value: dict[str, Any] = {}
     if config.exists():
-        value = json.loads(config.read_text(encoding="utf-8"))
-        if not isinstance(value, dict):
+        parsed = json.loads(config.read_text(encoding="utf-8"))
+        if not isinstance(parsed, dict):
             raise ValueError(f"{config} must contain a JSON object")
+        value = cast(dict[str, Any], parsed)
     value.setdefault("base_url", "http://127.0.0.1:8765")
     fd, temp = tempfile.mkstemp(dir=plugin)
     try:

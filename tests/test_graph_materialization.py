@@ -2,7 +2,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session
 
 from harbor_ledger_memory.catalog.database import CatalogSession, create_database
 from harbor_ledger_memory.catalog.models import (
@@ -19,7 +20,7 @@ from harbor_ledger_memory.services.scan import ScanService
 from harbor_ledger_memory.vault.boundary import VaultBoundary
 
 
-def _service(tmp_path: Path) -> tuple[ScanService, CatalogSession, object]:
+def _service(tmp_path: Path) -> tuple[ScanService, Session, Engine]:
     (tmp_path / "AI").mkdir()
     engine = create_database(f"sqlite:///{tmp_path / 'catalog.db'}")
     session = CatalogSession(bind=engine)
@@ -105,14 +106,16 @@ def test_snapshot_handle_creation_cleans_expired_and_caps_capacity(
             folder.mkdir()
             (folder / "note.md").write_text(f"# {index}\n", encoding="utf-8")
         service.full_scan()
+        active_version = session.scalar(
+            select(GraphProjectionVersion).where(
+                GraphProjectionVersion.active.is_(True)
+            )
+        )
+        assert active_version is not None
         session.add(
             GraphSnapshotHandle(
                 handle="expired",
-                version_id=session.scalar(
-                    select(GraphProjectionVersion).where(
-                        GraphProjectionVersion.active.is_(True)
-                    )
-                ).id,
+                version_id=active_version.id,
                 policy_fingerprint="public",
                 scope_fingerprint="scope",
                 level=0,

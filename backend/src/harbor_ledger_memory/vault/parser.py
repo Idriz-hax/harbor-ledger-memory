@@ -301,9 +301,9 @@ def _parse_frontmatter(
             if (
                 field == "parent"
                 and isinstance(value, list)
-                and len(value) == 1
+                and len(cast(list[Any], value)) == 1
                 and isinstance(value[0], list)
-                and len(value[0]) == 1
+                and len(cast(list[Any], value[0])) == 1
                 and isinstance(value[0][0], str)
             ):
                 value = f"[[{value[0][0]}]]"

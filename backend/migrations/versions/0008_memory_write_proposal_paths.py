@@ -26,19 +26,25 @@ def upgrade() -> None:
     if "affected_paths_json" not in columns:
         op.add_column(
             "memory_write_proposals",
-            sa.Column("affected_paths_json", sa.Text(), nullable=False, server_default="[]"),
+            sa.Column(
+                "affected_paths_json", sa.Text(), nullable=False, server_default="[]"
+            ),
         )
     if "created_paths_json" not in columns:
         op.add_column(
             "memory_write_proposals",
-            sa.Column("created_paths_json", sa.Text(), nullable=False, server_default="[]"),
+            sa.Column(
+                "created_paths_json", sa.Text(), nullable=False, server_default="[]"
+            ),
         )
 
 
 def _add_columns() -> None:
     op.add_column(
         "memory_write_proposals",
-        sa.Column("affected_paths_json", sa.Text(), nullable=False, server_default="[]"),
+        sa.Column(
+            "affected_paths_json", sa.Text(), nullable=False, server_default="[]"
+        ),
     )
     op.add_column(
         "memory_write_proposals",

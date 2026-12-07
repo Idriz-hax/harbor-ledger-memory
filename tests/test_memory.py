@@ -86,7 +86,9 @@ def test_refreshes_selected_paths_only(memory_service: MemoryService) -> None:
 
     assert set(memory_service.cache_candidates()) == {"AI/one.md", "AI/two.md"}
     assert refresh.refreshed_paths == ("AI/one.md", "AI/two.md")
-    assert memory_service._session.get(ShortTermEntry, "AI/one.md").selection_count == 1
+    entry = memory_service._session.get(ShortTermEntry, "AI/one.md")
+    assert entry is not None
+    assert entry.selection_count == 1
 
 
 def test_lru_evicts_oldest_entry(memory_service: MemoryService) -> None:
@@ -278,6 +280,7 @@ def test_cleanup_expired_events(memory_service: MemoryService) -> None:
         .filter_by(trace_uuid="past-trace")
         .first()
     )
+    assert event is not None
     event.expires_at = past
     memory_service._session.commit()
 

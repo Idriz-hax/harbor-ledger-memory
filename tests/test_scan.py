@@ -2,10 +2,12 @@ import hashlib
 import struct
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import cast
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from harbor_ledger_memory.catalog.database import (
     CatalogSession,
@@ -20,6 +22,7 @@ from harbor_ledger_memory.config import MemorySettings, Settings
 from harbor_ledger_memory.migrate import upgrade_to_head
 from harbor_ledger_memory.services import embeddings as embeddings_module
 from harbor_ledger_memory.services import scan as scan_module
+from harbor_ledger_memory.services.activity import ActivityService
 from harbor_ledger_memory.services.scan import ScanService
 from harbor_ledger_memory.vault.boundary import VaultBoundary
 
@@ -105,12 +108,11 @@ def fixture_settings(tmp_path: Path, memory: MemorySettings) -> Settings:
     )
 
 
-def make_scan_service(vault: Path) -> tuple[ScanService, CatalogSession]:
+def make_scan_service(vault: Path) -> tuple[ScanService, Session]:
     engine = create_database(f"sqlite:///{vault / 'catalog.db'}")
     session = CatalogSession(bind=engine)
-    return ScanService(
-        VaultBoundary(Settings(vault_path=vault, index_root="AI")), session
-    ), session
+    settings = Settings(vault_path=vault, index_root=PurePosixPath("AI"))
+    return ScanService(VaultBoundary(settings), session), session
 
 
 def test_full_scan_indexes_only_ai_tree(tmp_path: Path) -> None:
@@ -250,8 +252,8 @@ def test_incremental_changed_hash_drops_only_changed_vector(tmp_path: Path) -> N
 def test_incremental_invalid_path_preserves_projection(
     tmp_path: Path, kind: str
 ) -> None:
-    from harbor_ledger_memory.services.scan import FullScanRequired
     from harbor_ledger_memory.graph.builder import GraphBuilder
+    from harbor_ledger_memory.services.scan import FullScanRequired
 
     ai = tmp_path / "AI"
     ai.mkdir()
@@ -338,9 +340,9 @@ def test_incremental_materialization_failure_rolls_back(
     try:
         service.full_scan(defer_embeddings=True)
         from harbor_ledger_memory.catalog.models import (
-            GraphProjectionVersion,
-            GraphNodeFact,
             GraphEdgeFact,
+            GraphNodeFact,
+            GraphProjectionVersion,
         )
 
         before = (
@@ -414,7 +416,7 @@ def test_incremental_notification_failure_does_not_report_scan_failure(
         service.full_scan(defer_embeddings=True)
         (ai / "a.md").write_text("# Changed\n", encoding="utf-8")
         service.set_live_traversal(Publisher())
-        service.set_activity_service(Activity())
+        service.set_activity_service(cast(ActivityService, Activity()))
         result = service.incremental_scan(["AI/a.md"])
         assert result.changed_paths == ("AI/a.md",)
         assert attempts == ["traversal", "activity"]
@@ -448,7 +450,13 @@ def test_full_scan_uses_stat_cache_unless_forced(tmp_path: Path, monkeypatch) ->
     try:
         service.full_scan(defer_embeddings=True)
         row = session.scalar(select(Note).where(Note.path == "AI/note.md"))
-        original = (row.content_hash, row.file_size, row.file_mtime_ns, row.scan_timestamp)
+        assert row is not None
+        original = (
+            row.content_hash,
+            row.file_size,
+            row.file_mtime_ns,
+            row.scan_timestamp,
+        )
         reads = []
         original_parse = scan_module.parse_note_bytes
         original_iter = service.boundary.iter_admitted_snapshots
@@ -459,9 +467,12 @@ def test_full_scan_uses_stat_cache_unless_forced(tmp_path: Path, monkeypatch) ->
                 yield snapshot
 
         monkeypatch.setattr(service.boundary, "iter_admitted_snapshots", snapshots)
-        monkeypatch.setattr(scan_module, "parse_note_bytes", lambda *a: pytest.fail("parsed unchanged"))
+        monkeypatch.setattr(
+            scan_module, "parse_note_bytes", lambda *a: pytest.fail("parsed unchanged")
+        )
         result = service.full_scan(defer_embeddings=True)
         row = session.scalar(select(Note).where(Note.path == "AI/note.md"))
+        assert row is not None
         assert reads == ["AI/note.md"]  # stat snapshot enumerated, content not accessed
         assert result.changed_paths == ()
         assert (row.content_hash, row.file_size, row.file_mtime_ns) == original[:3]
@@ -585,6 +596,7 @@ def test_full_scan_reuses_only_unchanged_matching_embeddings(
         service.full_scan()
         session = service._session
         keep = session.get(NoteEmbedding, "AI/keep.md")
+        assert keep is not None
         original = (keep.embedding_blob, keep.created_at)
         session.delete(session.get(NoteEmbedding, "AI/missing.md"))
         session.commit()
@@ -627,26 +639,51 @@ def test_full_scan_unchanged_fast_path_preserves_parsed_fields_and_catalog(
     ai = tmp_path / "AI"
     ai.mkdir()
     source = ai / "note.md"
-    source.write_text("---\ntitle: ignored\nsummary: Keep this\n---\n# Heading title\n[[missing]]\n")
+    source.write_text(
+        "---\ntitle: ignored\nsummary: Keep this\n---\n# Heading title\n[[missing]]\n"
+    )
     service, session = make_scan_service(tmp_path)
     try:
         service.full_scan()
         original_note = session.scalar(select(Note).where(Note.path == "AI/note.md"))
-        before = (original_note.title,
-                  original_note.content,
-                  original_note.frontmatter_json,
-                  [(link.raw, link.resolution_status) for link in session.scalars(select(Link))],
-                  [(d.code, d.message) for d in original_note.diagnostics])
-        monkeypatch.setattr(service.boundary, "read_file", lambda *a, **k: pytest.fail("read"))
-        monkeypatch.setattr(scan_module, "parse_note_bytes", lambda *a, **k: pytest.fail("parse"))
+        assert original_note is not None
+        before = (
+            original_note.title,
+            original_note.content,
+            original_note.frontmatter_json,
+            [
+                (link.raw, link.resolution_status)
+                for link in session.scalars(select(Link))
+            ],
+            [(d.code, d.message) for d in original_note.diagnostics],
+        )
+        monkeypatch.setattr(
+            service.boundary, "read_file", lambda *a, **k: pytest.fail("read")
+        )
+        monkeypatch.setattr(
+            scan_module, "parse_note_bytes", lambda *a, **k: pytest.fail("parse")
+        )
         original_sha256 = hashlib.sha256
-        monkeypatch.setattr(scan_module.hashlib, "sha256", lambda value=b"", *a, **k: pytest.fail("hashed note content") if value == source.read_bytes() else original_sha256(value, *a, **k))
+        monkeypatch.setattr(
+            scan_module.hashlib,
+            "sha256",
+            lambda value=b"", *a, **k: (
+                pytest.fail("hashed note content")
+                if value == source.read_bytes()
+                else original_sha256(value, *a, **k)
+            ),
+        )
         service.full_scan()
         note = session.scalar(select(Note).where(Note.path == "AI/note.md"))
+        assert note is not None
         assert note.title == before[0] == "Heading title"
-        assert (note.title, note.content, note.frontmatter_json,
-                [(link.raw, link.resolution_status) for link in note.links],
-                [(d.code, d.message) for d in note.diagnostics]) == before
+        assert (
+            note.title,
+            note.content,
+            note.frontmatter_json,
+            [(link.raw, link.resolution_status) for link in note.links],
+            [(d.code, d.message) for d in note.diagnostics],
+        ) == before
     finally:
         session.close()
 
@@ -664,18 +701,26 @@ def test_full_scan_same_stat_content_change_requires_force_hash(
         old_stat = source.stat()
         source.write_bytes(b"# Other title\n")
         import os
+
         os.utime(source, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
         service.full_scan()
-        assert session.scalar(select(Note.title).where(Note.path == "AI/note.md")) == "First title"
+        assert (
+            session.scalar(select(Note.title).where(Note.path == "AI/note.md"))
+            == "First title"
+        )
         result = service.full_scan(force_full_hash=True)
-        assert session.scalar(select(Note.title).where(Note.path == "AI/note.md")) == "Other title"
+        assert (
+            session.scalar(select(Note.title).where(Note.path == "AI/note.md"))
+            == "Other title"
+        )
         assert result.changed_paths == ("AI/note.md",)
     finally:
         session.close()
 
 
 def test_full_scan_changed_stat_reparses_and_tracks_add_delete(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ai = tmp_path / "AI"
     ai.mkdir()
@@ -688,7 +733,11 @@ def test_full_scan_changed_stat_reparses_and_tracks_add_delete(
         service.full_scan()
         parsed = []
         original_parse = scan_module.parse_note_bytes
-        monkeypatch.setattr(scan_module, "parse_note_bytes", lambda *a: (parsed.append(a[1].as_posix()), original_parse(*a))[1])
+        monkeypatch.setattr(
+            scan_module,
+            "parse_note_bytes",
+            lambda *a: (parsed.append(a[1].as_posix()), original_parse(*a))[1],
+        )
         changed.write_text("# After, longer\n")
         deleted.unlink()
         (ai / "added.md").write_text("# Added\n")
@@ -697,18 +746,37 @@ def test_full_scan_changed_stat_reparses_and_tracks_add_delete(
         assert result.changed_paths == ("AI/changed.md",)
         assert result.added_paths == ("AI/added.md",)
         assert result.deleted_paths == ("AI/deleted.md",)
-        assert session.scalar(select(Note.title).where(Note.path == "AI/changed.md")) == "After, longer"
+        assert (
+            session.scalar(select(Note.title).where(Note.path == "AI/changed.md"))
+            == "After, longer"
+        )
     finally:
         session.close()
 
 
 def test_scheduled_scan_delay_is_deterministic() -> None:
     from datetime import datetime
+
     from harbor_ledger_memory.api.app import _seconds_until_consistency_scan
 
-    assert _seconds_until_consistency_scan(datetime.fromisoformat("2026-11-29T02:00:00+00:00"), "03:00", 24) == 3600
-    assert _seconds_until_consistency_scan(datetime.fromisoformat("2026-11-29T04:00:00+00:00"), "03:00", 24) == 23 * 3600
-    assert _seconds_until_consistency_scan(datetime.fromisoformat("2026-11-29T02:50:00+00:00"), "03:00", 24) == 600
+    assert (
+        _seconds_until_consistency_scan(
+            datetime.fromisoformat("2026-11-29T02:00:00+00:00"), "03:00", 24
+        )
+        == 3600
+    )
+    assert (
+        _seconds_until_consistency_scan(
+            datetime.fromisoformat("2026-11-29T04:00:00+00:00"), "03:00", 24
+        )
+        == 23 * 3600
+    )
+    assert (
+        _seconds_until_consistency_scan(
+            datetime.fromisoformat("2026-11-29T02:50:00+00:00"), "03:00", 24
+        )
+        == 600
+    )
 
 
 def test_deferred_scan_skips_runtime_and_preserves_matching_vectors(

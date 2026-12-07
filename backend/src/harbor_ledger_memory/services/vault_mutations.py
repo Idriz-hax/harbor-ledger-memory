@@ -98,7 +98,10 @@ def _rewrite_move_links(
             )
         else:
             replacement = destination.as_posix()
-        if PurePosixPath(link_path).suffix == ".md" and not PurePosixPath(replacement).suffix:
+        if (
+            PurePosixPath(link_path).suffix == ".md"
+            and not PurePosixPath(replacement).suffix
+        ):
             replacement += ".md"
         elif (
             not PurePosixPath(link_path).suffix
@@ -117,6 +120,7 @@ def _rewrite_move_links(
 
     content = re.sub(r"\[\[([^\]|#]+)([#|][^\]]*)?\]\]", wiki, content)
     return re.sub(r"\]\(([^)#]+)(#[^)]*)?\)", markdown, content)
+
 
 STATUS_PENDING = "pending"
 STATUS_APPLYING = "applying"
@@ -311,19 +315,24 @@ class VaultMutationService:
             path = snap.path.as_posix()
             if path == src.as_posix() or path == dst.as_posix():
                 continue
+            snap_content = snap.content
+            if snap_content is None:
+                continue
             try:
-                text = snap.content.decode("utf-8")
+                text = snap_content.decode("utf-8")
             except UnicodeDecodeError:
                 continue
             changed = _rewrite_move_links(text, snap.path, src, dst)
             if changed != text:
                 snapshots[path] = {
-                    "hash": hashlib.sha256(snap.content).hexdigest(),
+                    "hash": hashlib.sha256(snap_content).hexdigest(),
                     "content": changed,
                 }
         paths = tuple(PurePosixPath(p) for p in snapshots)
         if policy is not None and any(not policy.can_read(path) for path in paths):
-            raise VaultWriteDenied("move preview unavailable: affected paths are unreadable")
+            raise VaultWriteDenied(
+                "move preview unavailable: affected paths are unreadable"
+            )
         self._require_writable_paths(policy, paths)
         manifest = json.dumps(
             {"destination": dst.as_posix(), "files": snapshots}, ensure_ascii=False
@@ -445,7 +454,7 @@ class VaultMutationService:
         proposal.status = STATUS_APPLYING
         proposal.applying_at = _now()
         self._session.commit()
-        done = []
+        done: list[str] = []
         try:
             if destination is not None:
                 result = self.boundary.atomic_create(
@@ -458,16 +467,22 @@ class VaultMutationService:
                 identity = PurePosixPath(path)
                 if identity == src and destination is not None:
                     continue
-                if planned["content"] is not None:
+                planned_content = planned["content"]
+                if planned_content is not None:
+                    pinned = current[path].version
+                    if pinned is None:
+                        raise VaultPathError(f"version conflict: {path}")
                     result = self.boundary.atomic_replace(
                         identity,
-                        planned["content"].encode(),
-                        expected=current[path].version,
+                        planned_content.encode(),
+                        expected=pinned,
                     )
                     if not result.durable:
                         raise RuntimeError(f"rewrite durability uncertain: {path}")
                     done.append(path)
             source_version = current[src.as_posix()].version
+            if source_version is None:
+                raise VaultPathError("version conflict: source removal")
             result = self.boundary.remove_if_version(src, expected=source_version)
             if not result.durable:
                 raise RuntimeError("source removal durability uncertain")
@@ -950,7 +965,7 @@ class VaultMutationService:
         the pinned snapshot.
         """
         expected_hash: str | None = None
-        if snapshot is not None:
+        if snapshot is not None and snapshot.content is not None:
             expected_hash = hashlib.sha256(snapshot.content).hexdigest()
 
         def validate_current(snapshot: AdmittedFileSnapshot) -> bool:

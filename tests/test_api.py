@@ -5,6 +5,7 @@ import json
 import queue
 import sqlite3
 import threading
+from collections.abc import MutableMapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID, uuid4
@@ -21,18 +22,18 @@ from harbor_ledger_memory.config import (
     ApiSettings,
     FolderAccess,
     FolderRule,
+    Settings,
     read_persistent_config,
     update_persistent_config,
 )
-from harbor_ledger_memory.config import Settings as BaseSettings
 from harbor_ledger_memory.graph.builder import GraphBuilder
 from harbor_ledger_memory.services.scan import ScanService
 
 
-def Settings(**kwargs: Any) -> BaseSettings:
+def make_settings(**kwargs: Any) -> Settings:
     """Keep legacy API tests explicitly on the enabled external API."""
     kwargs.setdefault("api", ApiSettings(enabled=True))
-    return BaseSettings(**kwargs)
+    return Settings(**kwargs)
 
 
 class FakeScanner:
@@ -41,6 +42,9 @@ class FakeScanner:
 
     def full_scan(self, **kwargs: Any) -> None:
         self.calls += 1
+
+    def close(self) -> None:
+        pass
 
 
 class FakeWatcher:
@@ -72,7 +76,7 @@ class FakeWatcher:
 
 def test_api_exposes_write_capable_health_and_status(tmp_path: Path) -> None:
     (tmp_path / "AI").mkdir()
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         folder_rules=(
             FolderRule(path=PurePosixPath("AI"), access=FolderAccess.PROPOSE_WRITE),
@@ -118,7 +122,7 @@ def test_health_and_status_report_read_only_when_no_rule_grants_writes(
         return TestClient(app, headers={"Authorization": f"Bearer {token}"})
 
     # No folder rules at all: every path is read-only by default.
-    bare = Settings(
+    bare = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'bare.db'}",
     )
@@ -131,7 +135,7 @@ def test_health_and_status_report_read_only_when_no_rule_grants_writes(
         assert client.get("/api/v1/status").json()["read_only"] is True
 
     # Read/deny rules only: still no write capability anywhere.
-    read_only = Settings(
+    read_only = make_settings(
         vault_path=tmp_path,
         index_root="AI",
         folder_rules=(FolderRule(path=PurePosixPath("AI"), access=FolderAccess.READ),),
@@ -153,7 +157,7 @@ def test_status_exposes_the_calling_tokens_own_write_policy(tmp_path: Path) -> N
         FolderRule(path=PurePosixPath("Public"), access=FolderAccess.PROPOSE_WRITE),
         FolderRule(path=PurePosixPath("Private"), access=FolderAccess.NONE),
     )
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         folder_rules=rules,
         database_url=f"sqlite:///{tmp_path / 'policy.db'}",
@@ -177,7 +181,7 @@ def test_settings_folder_rules_update_active_tokens_immediately(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     (tmp_path / "AI").mkdir()
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'drift.db'}",
     )
@@ -198,11 +202,14 @@ def test_settings_folder_rules_update_active_tokens_immediately(
         )
         assert saved.status_code == 200
         assert saved.json()["restart_required"] is False
-        assert client.post(
-            "/api/v1/writes",
-            json={"path": "AI/new.md", "content": "new"},
-            headers={"Authorization": f"Bearer {existing}"},
-        ).status_code == 200
+        assert (
+            client.post(
+                "/api/v1/writes",
+                json={"path": "AI/new.md", "content": "new"},
+                headers={"Authorization": f"Bearer {existing}"},
+            ).status_code
+            == 200
+        )
 
     records = {record.name: record for record in service.list()}
     assert records["existing"].rules == (
@@ -218,13 +225,19 @@ def test_consistency_scan_settings_are_exposed_and_persisted(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     (tmp_path / "AI").mkdir()
-    application = create_app(Settings(vault_path=tmp_path, database_url=f"sqlite:///{tmp_path / 'db'}"))
+    application = create_app(
+        make_settings(vault_path=tmp_path, database_url=f"sqlite:///{tmp_path / 'db'}")
+    )
     admin = application.state.token_service.create("admin", admin=True).plaintext
     with TestClient(application) as client:
-        response = client.put("/api/v1/settings", json={
-            "daily_consistency_scan_hours": 12,
-            "daily_consistency_scan_time": "04:30",
-        }, headers={"Authorization": f"Bearer {admin}"})
+        response = client.put(
+            "/api/v1/settings",
+            json={
+                "daily_consistency_scan_hours": 12,
+                "daily_consistency_scan_time": "04:30",
+            },
+            headers={"Authorization": f"Bearer {admin}"},
+        )
         assert response.status_code == 200
         assert response.json()["settings"]["daily_consistency_scan_hours"] == 12
         assert response.json()["settings"]["daily_consistency_scan_time"] == "04:30"
@@ -236,7 +249,7 @@ def test_settings_token_update_failure_leaves_persisted_config_unchanged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path, database_url=f"sqlite:///{tmp_path / 'db'}"
     )
     update_persistent_config({"folder_rules": [{"path": "Old", "access": "read"}]})
@@ -268,7 +281,7 @@ def test_settings_save_does_not_chmod_after_persisting_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path, database_url=f"sqlite:///{tmp_path / 'db'}"
     )
     application = create_app(settings)
@@ -304,7 +317,7 @@ def test_settings_config_failure_restores_active_token_rules(
     old_rules = [{"path": "Old", "access": "read"}]
     update_persistent_config({"folder_rules": old_rules})
     application = create_app(
-        Settings(vault_path=tmp_path, database_url=f"sqlite:///{tmp_path / 'db'}")
+        make_settings(vault_path=tmp_path, database_url=f"sqlite:///{tmp_path / 'db'}")
     )
     service = application.state.token_service
     admin = service.create(
@@ -359,7 +372,7 @@ def test_settings_compensation_failure_raises_loudly(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     application = create_app(
-        Settings(vault_path=tmp_path, database_url=f"sqlite:///{tmp_path / 'db'}")
+        make_settings(vault_path=tmp_path, database_url=f"sqlite:///{tmp_path / 'db'}")
     )
     service = application.state.token_service
     admin = service.create("admin", admin=True).plaintext
@@ -394,7 +407,7 @@ def test_unhandled_exception_is_logged_and_still_raises(
     traceback plus request context is written beside the catalog.
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path, database_url=f"sqlite:///{tmp_path / 'db'}"
     )
     application = create_app(settings)
@@ -430,7 +443,7 @@ def test_settings_rule_save_serializes_compensation_before_next_save(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     application = create_app(
-        Settings(vault_path=tmp_path, database_url=f"sqlite:///{tmp_path / 'db'}")
+        make_settings(vault_path=tmp_path, database_url=f"sqlite:///{tmp_path / 'db'}")
     )
     service = application.state.token_service
     admin = service.create("admin", admin=True).plaintext
@@ -459,11 +472,7 @@ def test_settings_rule_save_serializes_compensation_before_next_save(
             with TestClient(application) as client:
                 outcomes[name] = client.put(
                     "/api/v1/settings",
-                    json={
-                        "folder_rules": [
-                            {"path": name, "access": "propose-write"}
-                        ]
-                    },
+                    json={"folder_rules": [{"path": name, "access": "propose-write"}]},
                     headers={"Authorization": f"Bearer {admin}"},
                 )
         except Exception as exc:
@@ -508,7 +517,7 @@ def test_app_lifespan_scans_then_starts_and_stops_watcher(
     FakeWatcher.stopped = False
     FakeWatcher.min_scan_interval_seconds = None
     FakeWatcher.constructed.clear()
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
         min_scan_interval_seconds=0.75,
@@ -530,7 +539,6 @@ def test_app_lifespan_runs_scheduled_forced_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scanner = FakeScanner()
-    scanner._session = type("Session", (), {"close": lambda self: None})()
     calls: list[dict[str, Any]] = []
     scanned = threading.Event()
 
@@ -557,7 +565,7 @@ def test_app_lifespan_runs_scheduled_forced_scan(
             await original_sleep(3600)
 
     monkeypatch.setattr(app_module.asyncio, "sleep", sleep_once_then_wait)
-    with TestClient(create_app(Settings(vault_path=tmp_path))) as client:
+    with TestClient(create_app(make_settings(vault_path=tmp_path))):
         assert scanned.wait(5)
         assert FakeWatcher.constructed.wait(5)
     assert any(call.get("force_full_hash") is True for call in calls)
@@ -579,9 +587,11 @@ def test_app_startup_waits_for_initial_scan_and_watcher(
             super().start()
             serving.set()
 
-    monkeypatch.setattr(app_module.ScanService, "from_settings", lambda _: BlockingScanner())
+    monkeypatch.setattr(
+        app_module.ScanService, "from_settings", lambda _: BlockingScanner()
+    )
     monkeypatch.setattr(app_module, "VaultWatchService", BlockingWatcher)
-    app = create_app(Settings(vault_path=tmp_path))
+    app = create_app(make_settings(vault_path=tmp_path))
     outcomes: list[object] = []
 
     def enter_client() -> None:
@@ -608,7 +618,7 @@ def test_app_startup_waits_for_initial_scan_and_watcher(
 def test_embedding_reconciliation_repeats_after_wakeup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    settings = Settings(vault_path=tmp_path)
+    settings = make_settings(vault_path=tmp_path)
     initial_scanned = threading.Event()
     reconcile_calls: queue.Queue[int] = queue.Queue()
     scanner = FakeScanner()
@@ -623,19 +633,25 @@ def test_embedding_reconciliation_repeats_after_wakeup(
     settings.memory.embedding_model = "test-model"
 
     class Worker:
-        _session = type("Session", (), {"close": lambda self: None})()
+        def close(self) -> None:
+            pass
 
         def reconcile_embeddings(self) -> None:
             reconcile_calls.put(1)
 
-    monkeypatch.setattr(app_module.ScanService, "from_settings", lambda _: scanner if not scanner.calls else Worker())
+    monkeypatch.setattr(
+        app_module.ScanService,
+        "from_settings",
+        lambda _: scanner if not scanner.calls else Worker(),
+    )
     monkeypatch.setattr(app_module, "VaultWatchService", FakeWatcher)
     FakeWatcher.started = False
 
-    with TestClient(create_app(settings)) as client:
+    app = create_app(settings)
+    with TestClient(app):
         assert initial_scanned.wait(5)
         assert reconcile_calls.get(timeout=5) == 1
-        client.app.state.embedding_reconciliation_wakeup.set()
+        app.state.embedding_reconciliation_wakeup.set()
         assert reconcile_calls.get(timeout=5) == 1
 
 
@@ -643,7 +659,7 @@ def test_embedding_reconciliation_shutdown_wakes_idle_worker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     wakeup = threading.Event()
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
     )
@@ -681,7 +697,8 @@ def test_embedding_reconciliation_shutdown_wakes_idle_worker(
     scanner.full_scan = full_scan  # type: ignore[method-assign]
 
     class Worker:
-        _session = type("Session", (), {"close": lambda self: None})()
+        def close(self) -> None:
+            pass
 
         def reconcile_embeddings(self) -> None:
             reconciliation_done.set()
@@ -694,15 +711,17 @@ def test_embedding_reconciliation_shutdown_wakes_idle_worker(
     )
     monkeypatch.setattr(app_module, "VaultWatchService", FakeWatcher)
     FakeWatcher.started = False
-    client = TestClient(create_app(settings))
+    app = create_app(settings)
+    client = TestClient(app)
     monkeypatch.setattr(app_module.threading, "Thread", track_thread)
-    client.app.state.embedding_reconciliation_wakeup = wakeup
+    app.state.embedding_reconciliation_wakeup = wakeup
     client.__enter__()
     shutdown_thread: threading.Thread | None = None
     try:
         assert scan_done.wait(5)
         assert reconciliation_done.wait(5)
     finally:
+
         def exit_client() -> None:
             client.__exit__(None, None, None)
             lifespan_exited.set()
@@ -734,7 +753,7 @@ def test_app_lifespan_scan_failure_retries(
 
     FakeWatcher.started = False
     scanner = FailingScanner()
-    settings = Settings(vault_path=tmp_path)
+    settings = make_settings(vault_path=tmp_path)
     monkeypatch.setattr(app_module.ScanService, "from_settings", lambda _: scanner)
     monkeypatch.setattr(app_module, "VaultWatchService", FakeWatcher)
     monkeypatch.setattr(app_module, "_INITIAL_SCAN_RETRY_SECONDS", 0.01)
@@ -756,7 +775,9 @@ def test_initial_scan_blocks_startup_and_closes_services_on_exit(
     class BlockingScanner(FakeScanner):
         def full_scan(self, **kwargs: Any) -> None:
             with sqlite3.connect(db_path) as connection:
-                connection.execute("CREATE TABLE IF NOT EXISTS scan_shutdown_test (value INTEGER)")
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS scan_shutdown_test (value INTEGER)"
+                )
                 connection.execute("INSERT INTO scan_shutdown_test VALUES (1)")
                 entered.set()
                 assert release.wait(5)
@@ -773,12 +794,16 @@ def test_initial_scan_blocks_startup_and_closes_services_on_exit(
 
         monkeypatch.setattr(service, "close", close)
 
-    monkeypatch.setattr(app_module.ScanService, "from_settings", lambda _: BlockingScanner())
+    monkeypatch.setattr(
+        app_module.ScanService, "from_settings", lambda _: BlockingScanner()
+    )
     monkeypatch.setattr(app_module, "VaultWatchService", FakeWatcher)
     FakeWatcher.started = False
 
     def serve() -> None:
-        app = create_app(Settings(vault_path=tmp_path, database_url=f"sqlite:///{db_path}"))
+        app = create_app(
+            make_settings(vault_path=tmp_path, database_url=f"sqlite:///{db_path}")
+        )
         token = app.state.token_service.create("shutdown-test").plaintext
         with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as client:
             assert entered.wait(5)
@@ -800,13 +825,15 @@ def test_initial_scan_blocks_startup_and_closes_services_on_exit(
     assert exited.is_set()
     assert set(closed) == {"TokenService", "ActivityService"}
     with sqlite3.connect(db_path, timeout=0.1) as connection:
-        assert connection.execute("SELECT value FROM scan_shutdown_test").fetchall() == [(1,)]
+        assert connection.execute(
+            "SELECT value FROM scan_shutdown_test"
+        ).fetchall() == [(1,)]
         connection.execute("INSERT INTO scan_shutdown_test VALUES (2)")
 
 
 def test_serve_base_layout(tmp_path: Path) -> None:
     (tmp_path / "AI").mkdir()
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
     )
@@ -834,18 +861,20 @@ def test_create_app_does_not_mount_missing_web_assets(
     )
 
     app = create_app(
-        Settings(
+        make_settings(
             vault_path=tmp_path,
             database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
         )
     )
 
-    assert not any(route.path.startswith("/assets") for route in app.routes)
+    assert not any(
+        getattr(route, "path", "").startswith("/assets") for route in app.routes
+    )
 
 
 def test_query_screen_renders(tmp_path: Path) -> None:
     (tmp_path / "AI").mkdir()
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
     )
@@ -859,7 +888,7 @@ def test_query_screen_renders(tmp_path: Path) -> None:
 
 def test_query_submission_renders_results(tmp_path: Path) -> None:
     (tmp_path / "AI").mkdir()
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
     )
@@ -873,7 +902,7 @@ def test_query_submission_renders_results(tmp_path: Path) -> None:
 
 def test_status_screen_renders(tmp_path: Path) -> None:
     (tmp_path / "AI").mkdir()
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
     )
@@ -893,7 +922,7 @@ def test_settings_page_and_api_persist_application_config(
 ) -> None:
     (tmp_path / "AI").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
     )
@@ -927,7 +956,7 @@ def test_settings_update_response_reflects_saved_rules(
     (tmp_path / "AI").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("HLM_VAULT_PATH", str(tmp_path))
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
     )
@@ -946,7 +975,7 @@ def test_settings_update_response_reflects_saved_rules(
 
 def test_cache_status_endpoint(tmp_path: Path) -> None:
     (tmp_path / "AI").mkdir()
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
     )
@@ -964,7 +993,7 @@ def test_cache_status_endpoint(tmp_path: Path) -> None:
 def test_update_status_endpoint(tmp_path: Path) -> None:
     """GET /api/v1/update-status returns current version and update availability."""
     (tmp_path / "AI").mkdir()
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
     )
@@ -985,7 +1014,7 @@ def test_trace_replay(tmp_path: Path) -> None:
     """Execute a query, then fetch the trace via the replay endpoint."""
     (tmp_path / "AI").mkdir()
     db_path = str(tmp_path / "catalog.db")
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{db_path}",
     )
@@ -1036,7 +1065,6 @@ def test_trace_replay(tmp_path: Path) -> None:
     # Validate it's a proper UUID string
     UUID(trace_id)
 
-
     # Replay the trace
     replay_resp = client.get(f"/api/v1/traces/{trace_id}")
     assert replay_resp.status_code == 200
@@ -1076,7 +1104,7 @@ def test_restricted_rest_query_redacts_unreadable_summary_link(tmp_path: Path) -
     (tmp_path / "Private" / "secret.md").write_text(
         "# Secret\n\nsecret phrase", encoding="utf-8"
     )
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'restricted-summary.db'}",
     )
@@ -1103,7 +1131,7 @@ def test_scan_endpoint_rescans_vault_and_returns_counts(tmp_path: Path) -> None:
     # Create a note with a broken link
     (ai_dir / "note1.md").write_text("# Note 1\n\nSee [[note2]]. Also [[nonexistent]].")
     (ai_dir / "note2.md").write_text("# Note 2\n\nContent.")
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
     )
@@ -1133,7 +1161,7 @@ def test_scan_response_hides_unreadable_paths_for_limited_token(tmp_path: Path) 
         FolderRule(path=PurePosixPath("AI/Public"), access=FolderAccess.PROPOSE_WRITE),
         FolderRule(path=PurePosixPath("AI/Private"), access=FolderAccess.NONE),
     )
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         index_root="AI",
         folder_rules=rules,
@@ -1158,7 +1186,7 @@ def test_scan_endpoint_records_activity(tmp_path: Path) -> None:
     ai_dir = tmp_path / "AI"
     ai_dir.mkdir()
     (ai_dir / "x.md").write_text("# X")
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
     )
@@ -1184,7 +1212,7 @@ def _write_settings(tmp_path: Path) -> Settings:
     """Settings with explicit write rules for the write API tests."""
     vault = tmp_path / "vault"
     (vault / "AI").mkdir(parents=True)
-    return Settings(
+    return make_settings(
         vault_path=vault,
         index_root="AI",
         folder_rules=(
@@ -1216,11 +1244,13 @@ def _client_with_rules(
     return TestClient(application, headers={"Authorization": f"Bearer {plaintext}"})
 
 
-def test_startup_recovers_interrupted_apply_without_touching_target(tmp_path: Path) -> None:
+def test_startup_recovers_interrupted_apply_without_touching_target(
+    tmp_path: Path,
+) -> None:
     target = tmp_path / "interrupted.md"
     original = b"# Keep these bytes\n"
     target.write_bytes(original)
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'recovery.db'}",
     )
@@ -1273,16 +1303,19 @@ def test_startup_recovers_interrupted_apply_without_touching_target(tmp_path: Pa
         )
 
     restarted = create_app(settings)
-    restarted_token = restarted.state.token_service.create("recovery-reader-2").plaintext
-    with TestClient(
-        restarted, headers={"Authorization": f"Bearer {restarted_token}"}
-    ):
+    restarted_token = restarted.state.token_service.create(
+        "recovery-reader-2"
+    ).plaintext
+    with TestClient(restarted, headers={"Authorization": f"Bearer {restarted_token}"}):
         events = restarted.state.activity_service.history()
-        assert sum(
-            event.event_type == "vault.mutation.failed"
-            and event.payload["proposal_id"] == proposal_id
-            for event in events
-        ) == 1
+        assert (
+            sum(
+                event.event_type == "vault.mutation.failed"
+                and event.payload["proposal_id"] == proposal_id
+                for event in events
+            )
+            == 1
+        )
         assert target.read_bytes() == original
 
 
@@ -1331,7 +1364,7 @@ def test_proposal_requires_approval_then_writes(tmp_path: Path) -> None:
 
 def test_folder_proposal_requires_approval_then_creates_folder(tmp_path: Path) -> None:
     """mkdir requests are pending proposals and expose path metadata."""
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path / "vault",
         index_root="AI",
         folder_rules=(
@@ -1368,7 +1401,7 @@ def test_folder_request_denies_unwritable_missing_parent_before_persisting(
     """A writable leaf must not bypass authorization for a missing parent."""
     vault = tmp_path / "vault"
     (vault / "AI").mkdir(parents=True)
-    settings = Settings(
+    settings = make_settings(
         vault_path=vault,
         folder_rules=(
             FolderRule(path=PurePosixPath("AI"), access=FolderAccess.NONE),
@@ -1404,7 +1437,11 @@ def test_proposal_rejection_keeps_vault_unchanged(tmp_path: Path) -> None:
     settings = _write_settings(tmp_path)
     client = _client_with_rules(
         settings,
-        [FolderRule(path=PurePosixPath("AI/proposed"), access=FolderAccess.PROPOSE_WRITE)],
+        [
+            FolderRule(
+                path=PurePosixPath("AI/proposed"), access=FolderAccess.PROPOSE_WRITE
+            )
+        ],
     )
 
     created = client.post(
@@ -1707,8 +1744,12 @@ def test_write_listing_hides_full_preview_when_affected_note_is_unreadable(
     restricted = _client_with_rules(
         settings,
         [
-            FolderRule(path=PurePosixPath("AI/proposed"), access=FolderAccess.PROPOSE_WRITE),
-            FolderRule(path=PurePosixPath("AI/proposed/ref.md"), access=FolderAccess.NONE),
+            FolderRule(
+                path=PurePosixPath("AI/proposed"), access=FolderAccess.PROPOSE_WRITE
+            ),
+            FolderRule(
+                path=PurePosixPath("AI/proposed/ref.md"), access=FolderAccess.NONE
+            ),
         ],
     )
     denied = restricted.post(
@@ -1724,7 +1765,7 @@ def _auto_write_settings(tmp_path: Path) -> Settings:
     """Settings with an auto-write rule for the auto-write API tests."""
     vault = tmp_path / "vault"
     (vault / "AI" / "auto").mkdir(parents=True)
-    return Settings(
+    return make_settings(
         vault_path=vault,
         index_root="AI",
         folder_rules=(
@@ -1761,7 +1802,7 @@ def test_write_events_reach_preconnected_sse_and_rest_history(tmp_path: Path) ->
     )
 
     write_path = "AI/proposed/stream.md"
-    payloads: list[dict[str, object]] = []
+    payloads: list[dict[str, Any]] = []
     preconnected = threading.Event()
     requested_seen = threading.Event()
     applied_seen = threading.Event()
@@ -1807,7 +1848,7 @@ def test_write_events_reach_preconnected_sse_and_rest_history(tmp_path: Path) ->
                 await disconnect.wait()
                 return {"type": "http.disconnect"}
 
-            async def send(message: dict[str, object]) -> None:
+            async def send(message: MutableMapping[str, Any]) -> None:
                 if message["type"] == "http.response.start":
                     assert message["status"] == 200
                 elif message["type"] == "http.response.body":
@@ -1915,7 +1956,9 @@ def test_auto_write_applies_create_immediately(tmp_path: Path) -> None:
     assert data["status"] == "applied"
     assert data["operation"] == "create"
     assert data["resolved_at"] is not None
-    assert (settings.vault_path / "AI" / "auto" / "new.md").read_text(encoding="utf-8") == "# New\n"
+    assert (settings.vault_path / "AI" / "auto" / "new.md").read_text(
+        encoding="utf-8"
+    ) == "# New\n"
 
 
 def test_auto_write_applies_unmanaged_update_immediately(tmp_path: Path) -> None:
@@ -1946,7 +1989,7 @@ def _managed_vault(tmp_path: Path) -> tuple[Path, Settings, str]:
     target = vault / "AI" / "managed" / "note.md"
     original = "---\nmanaged_by: harbor-ledger-memory\n---\n# Note\nv1\n"
     target.write_text(original, encoding="utf-8")
-    settings = Settings(
+    settings = make_settings(
         vault_path=vault,
         index_root="AI",
         folder_rules=(
@@ -2128,7 +2171,11 @@ def test_unrecovered_create_write_escalates_to_reconciliation_and_is_listed(
     monkeypatch.setattr(app_module.VaultBoundary, "atomic_create", boom)
     client = _client_with_rules(
         settings,
-        [FolderRule(path=PurePosixPath("AI/proposed"), access=FolderAccess.PROPOSE_WRITE)],
+        [
+            FolderRule(
+                path=PurePosixPath("AI/proposed"), access=FolderAccess.PROPOSE_WRITE
+            )
+        ],
     )
 
     created = client.post(
@@ -2226,7 +2273,7 @@ def test_settings_lists_index_root_directories_without_symlinks(tmp_path: Path) 
     (tmp_path / "Projects" / "escape").symlink_to(
         tmp_path / "outside", target_is_directory=True
     )
-    settings = Settings(
+    settings = make_settings(
         vault_path=tmp_path,
         index_root="Projects",
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",

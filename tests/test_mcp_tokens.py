@@ -227,7 +227,9 @@ def test_mcp_private_reads_use_authenticated_token_principal(tmp_path: Path) -> 
                     server,
                     "read_note",
                     {"path": "AgentPrivate/alpha/secret.md"},
-                ).content[0].text
+                )
+                .content[0]
+                .text
             )
             assert result["content"] == "alpha private"
         finally:
@@ -596,7 +598,9 @@ def test_mcp_internal_bypass_and_unauthenticated(tmp_path: Path) -> None:
         # PROPOSE_WRITE caller to exercise the approval authorization guard.
         creator, _ = service.create(
             "creator",
-            rules=[FolderRule(path=PurePosixPath("AI"), access=FolderAccess.PROPOSE_WRITE)],
+            rules=[
+                FolderRule(path=PurePosixPath("AI"), access=FolderAccess.PROPOSE_WRITE)
+            ],
         )
         token = hlm_mcp_token.set(creator)
         try:

@@ -95,14 +95,18 @@ def test_agent_principal_round_trips_and_cannot_be_reassigned(tmp_path: Path) ->
         assert created.agent_principal == "agent:writer"
         assert created.record.agent_principal == "agent:writer"
         assert created.record.as_dict()["agent_principal"] == "agent:writer"
-        assert service.verify(created.plaintext).agent_principal == "agent:writer"
+        verified = service.verify(created.plaintext)
+        assert verified is not None
+        assert verified.agent_principal == "agent:writer"
         with pytest.raises(InvalidTokenRequestError, match="immutable"):
             service.update("agent", agent_principal=None, set_agent_principal=True)
         with pytest.raises(InvalidTokenRequestError, match="immutable"):
             service.update(
                 "agent", agent_principal="agent:other", set_agent_principal=True
             )
-        assert service.verify(created.plaintext).agent_principal == "agent:writer"
+        verified = service.verify(created.plaintext)
+        assert verified is not None
+        assert verified.agent_principal == "agent:writer"
     finally:
         service.close()
 

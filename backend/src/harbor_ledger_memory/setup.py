@@ -82,7 +82,7 @@ def setup(
             if not item:
                 continue
             try:
-                rule = FolderRule(path=item, access=FolderAccess.READ)
+                rule = FolderRule(path=PurePosixPath(item), access=FolderAccess.READ)
                 rule.path.relative_to(index_root)
             except (ValidationError, ValueError) as exc:
                 raise SetupError(
@@ -101,7 +101,7 @@ def setup(
             if not item:
                 continue
             try:
-                rule = FolderRule(path=item, access=FolderAccess.READ)
+                rule = FolderRule(path=PurePosixPath(item), access=FolderAccess.READ)
                 rule.path.relative_to(index_root)
             except (ValidationError, ValueError) as exc:
                 raise SetupError(
@@ -136,7 +136,10 @@ def setup(
             service = TokenService(settings.database_url)
             created = service.create(
                 name,
-                [FolderRule(path=".", access=FolderAccess.NONE), *folders],
+                [
+                    FolderRule(path=PurePosixPath("."), access=FolderAccess.NONE),
+                    *folders,
+                ],
                 admin=False,
             )
         except Exception as exc:

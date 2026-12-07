@@ -444,7 +444,10 @@ class MemoryWriteProposal(Base):
         if not self.proposal_data_json:
             return None
         value = json.loads(self.proposal_data_json)
-        return value if isinstance(value, dict) else None
+        if not isinstance(value, dict):
+            return None
+        parsed = cast(dict[str, Any], value)
+        return {str(key): item for key, item in parsed.items()}
 
     @proposal_data.setter
     def proposal_data(self, value: dict[str, Any] | None) -> None:

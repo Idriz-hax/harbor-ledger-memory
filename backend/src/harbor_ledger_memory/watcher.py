@@ -275,6 +275,8 @@ class VaultWatchService:
                     result = incremental(pending)
                     if inspect.isawaitable(result):
                         raise RuntimeError("incremental_scan must be synchronous")
+                    if not isinstance(result, ScanResult):
+                        raise RuntimeError("incremental_scan must return a ScanResult")
                     return result
                 except FullScanRequired:
                     full = True
@@ -306,7 +308,9 @@ class VaultWatchService:
     def _restart_observer_if_dead(self) -> None:
         with self._lock:
             observer = self._observer
-            if self._stopping.is_set() or (observer is not None and observer.is_alive()):
+            if self._stopping.is_set() or (
+                observer is not None and observer.is_alive()
+            ):
                 return
             self._observer = None
 
@@ -321,7 +325,11 @@ class VaultWatchService:
                 self._observer = self._new_observer()
             except Exception as exc:
                 self._diagnostics.append(
-                    WatchDiagnostic(path="", message=f"observer restart failed: {exc}", retrying=True)
+                    WatchDiagnostic(
+                        path="",
+                        message=f"observer restart failed: {exc}",
+                        retrying=True,
+                    )
                 )
                 logger.exception("vault watcher observer restart failed")
                 return

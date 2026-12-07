@@ -143,7 +143,9 @@ def test_parser_rejects_other_parent_list_shapes(tmp_path: Path) -> None:
     note_path.write_text("---\nparent: [one, two]\n---\n", encoding="utf-8")
     result = parse_note(note_path, PurePosixPath("AI/parent.md"))
     assert result.frontmatter.parent is None
-    assert any(issue.code == "frontmatter.field.invalid" for issue in result.diagnostics)
+    assert any(
+        issue.code == "frontmatter.field.invalid" for issue in result.diagnostics
+    )
 
 
 def test_parser_ignores_headings_and_links_inside_fenced_code(tmp_path: Path) -> None:
@@ -360,7 +362,7 @@ def test_parser_models_are_container_immutable(tmp_path: Path) -> None:
     with pytest.raises(AttributeError):
         result.frontmatter.tags.append("two")  # type: ignore[attr-defined]
     with pytest.raises(TypeError):
-        result.frontmatter.extra["other"] = "value"
+        result.frontmatter.extra["other"] = "value"  # pyright: ignore[reportIndexIssue]
     with pytest.raises(TypeError):
         result.frontmatter.extra["custom"]["nested"] = ("changed",)
     with pytest.raises(AttributeError):

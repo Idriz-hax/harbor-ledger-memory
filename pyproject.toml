@@ -77,7 +77,9 @@ src = ["backend/src", "tests"]
 select = ["E", "F", "I", "UP"]
 
 [tool.pyright]
-include = ["backend/src", "tests"]
+# Strict applies to production code; tests/ carry their own basic-criteria
+# config at tests/pyrightconfig.json (run: pyright -p tests).
+include = ["backend/src"]
 exclude = ["**/__pycache__"]
 extraPaths = ["backend/src"]
 venvPath = "."

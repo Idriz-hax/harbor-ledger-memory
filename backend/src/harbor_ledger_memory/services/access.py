@@ -173,19 +173,18 @@ class AccessPolicy:
         predicates.append(not_(or_(*denied)) if denied else true())
         clause = or_(*predicates)
         private = _case_insensitive_prefix(column, self._agent_private_root.as_posix())
-        if private is not None:
-            owned_path = self._agent_private_root / (self._agent_principal or "")
-            owned = (
-                _case_sensitive_prefix(column, owned_path.as_posix())
-                if self._agent_private_enabled and self._agent_principal is not None
-                else false()
-            )
-            clause = and_(clause, or_(not_(private), owned))
+        owned_path = self._agent_private_root / (self._agent_principal or "")
+        owned = (
+            _case_sensitive_prefix(column, owned_path.as_posix())
+            if self._agent_private_enabled and self._agent_principal is not None
+            else false()
+        )
+        clause = and_(clause, or_(not_(private), owned))
         return clause
 
 
 def _case_sensitive_prefix(
-    column: ColumnElement[str], prefix: str
+    column: ColumnElement[str] | InstrumentedAttribute[str], prefix: str
 ) -> ColumnElement[bool]:
     """Match an exact path or slash-delimited descendant without SQLite LIKE folding."""
     return or_(

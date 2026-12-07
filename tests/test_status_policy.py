@@ -33,7 +33,7 @@ from harbor_ledger_memory.services.tokens import TokenService
 def _settings(tmp_path: Path) -> Settings:
     (tmp_path / "Data").mkdir(parents=True, exist_ok=True)
     return Settings(
-        HLM_VAULT_PATH=tmp_path,
+        vault_path=tmp_path,
         folder_rules=(
             FolderRule(path=PurePosixPath("Data"), access=FolderAccess.READ),
         ),

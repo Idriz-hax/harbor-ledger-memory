@@ -5,12 +5,13 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from queue import Empty
 
-from sqlalchemy import String, Text, select
+from sqlalchemy import FromClause, String, Text, select
 
 from harbor_ledger_memory.catalog.database import CatalogSession, create_database
 from harbor_ledger_memory.catalog.models import (
     ActivationVisit,
     Link,
+    MemoryPathType,
     MemoryWriteProposal,
     Note,
     QueryTrace,
@@ -654,19 +655,26 @@ def test_activation_visit_columns_match_historical_schema() -> None:
         assert column.nullable is True
 
 
+def _column_length(table: FromClause, name: str) -> int | None:
+    """Read a column's declared storage length (String or path-decorated)."""
+    col_type = table.c[name].type
+    assert isinstance(col_type, String) or isinstance(col_type, MemoryPathType)
+    return col_type.length
+
+
 def test_memory_write_proposal_columns_match_historical_schema() -> None:
     """The proposal columns use the immutable historical widths."""
     table = MemoryWriteProposal.__table__
-    assert table.c["path"].type.length == 1024
+    assert _column_length(table, "path") == 1024
     for name in ("operation", "status"):
         column = table.c[name]
         assert isinstance(column.type, String)
         assert column.type.length == 16
-    assert table.c["rule_access"].type.length == 32
+    assert _column_length(table, "rule_access") == 32
     # Lifecycle fields already in use keep their historical types.
-    assert table.c["requested_at"].type.length == 128
-    assert table.c["expected_source_hash"].type.length == 64
-    assert table.c["resolved_at"].type.length == 128
-    assert table.c["applying_at"].type.length == 128
-    assert table.c["applied_content_hash"].type.length == 64
+    assert _column_length(table, "requested_at") == 128
+    assert _column_length(table, "expected_source_hash") == 64
+    assert _column_length(table, "resolved_at") == 128
+    assert _column_length(table, "applying_at") == 128
+    assert _column_length(table, "applied_content_hash") == 64
     assert isinstance(table.c["failure_reason"].type, Text)

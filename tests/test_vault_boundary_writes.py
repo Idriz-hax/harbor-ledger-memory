@@ -30,12 +30,12 @@ from harbor_ledger_memory.vault.boundary import (
 
 def _build_boundary(
     tmp_path: Path,
-    index_root: str = "AI",
+    index_root: PurePosixPath = PurePosixPath("AI"),
 ) -> tuple[VaultBoundary, Path]:
     """Return (boundary, vault_path) for a minimal test vault."""
     vault = tmp_path / "vault"
     vault.mkdir()
-    if index_root != ".":
+    if index_root != PurePosixPath("."):
         (vault / index_root).mkdir()
     boundary = VaultBoundary(Settings(vault_path=vault, index_root=index_root))
     return boundary, vault
@@ -190,7 +190,7 @@ class TestAtomicMkdir:
     def test_atomic_mkdir_surfaces_paths_created_before_walk_failure(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        boundary, vault = _build_boundary(tmp_path, index_root=".")
+        boundary, vault = _build_boundary(tmp_path, index_root=PurePosixPath("."))
         real_open = os.open
         fail_path = "third"
 
@@ -212,7 +212,7 @@ class TestAtomicMkdir:
     def test_atomic_mkdir_closes_returned_fd_in_finally(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        boundary, _vault = _build_boundary(tmp_path, index_root=".")
+        boundary, _vault = _build_boundary(tmp_path, index_root=PurePosixPath("."))
         returned_fd = os.dup(boundary._index_root_fd)
         closed: list[int] = []
 
@@ -237,7 +237,7 @@ class TestAtomicMkdir:
     def test_atomic_mkdir_reopen_race_is_normalized(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        boundary, _vault = _build_boundary(tmp_path, index_root=".")
+        boundary, _vault = _build_boundary(tmp_path, index_root=PurePosixPath("."))
         real_mkdir = os.mkdir
         real_open = os.open
         reopened = False
@@ -262,7 +262,7 @@ class TestAtomicMkdir:
     def test_atomic_mkdir_fails_closed_without_no_follow(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        boundary, _vault = _build_boundary(tmp_path, index_root=".")
+        boundary, _vault = _build_boundary(tmp_path, index_root=PurePosixPath("."))
         monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
         with pytest.raises(VaultPathError, match="no-follow"):
             boundary.atomic_mkdir(PurePosixPath("AI"))
@@ -270,7 +270,7 @@ class TestAtomicMkdir:
     def test_atomic_mkdir_creates_nested_directory_and_reports_each_created_path(
         self, tmp_path: Path
     ) -> None:
-        boundary, vault = _build_boundary(tmp_path, index_root=".")
+        boundary, vault = _build_boundary(tmp_path, index_root=PurePosixPath("."))
 
         result = boundary.atomic_mkdir(PurePosixPath("AI/Inbox/2026"))
 
@@ -287,7 +287,7 @@ class TestAtomicMkdir:
     def test_atomic_mkdir_is_idempotent_and_rejects_file_collision(
         self, tmp_path: Path
     ) -> None:
-        boundary, vault = _build_boundary(tmp_path, index_root=".")
+        boundary, vault = _build_boundary(tmp_path, index_root=PurePosixPath("."))
 
         boundary.atomic_mkdir(PurePosixPath("AI/Inbox"))
         assert boundary.atomic_mkdir(PurePosixPath("AI/Inbox")).created_paths == ()
@@ -304,7 +304,7 @@ class TestAtomicMkdir:
     def test_missing_parent_paths_does_not_create_directories(
         self, tmp_path: Path
     ) -> None:
-        boundary, vault = _build_boundary(tmp_path, index_root=".")
+        boundary, vault = _build_boundary(tmp_path, index_root=PurePosixPath("."))
 
         assert boundary.missing_parent_paths(PurePosixPath("AI/Inbox/note.md")) == (
             PurePosixPath("AI"),

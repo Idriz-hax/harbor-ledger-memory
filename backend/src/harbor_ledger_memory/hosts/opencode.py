@@ -7,6 +7,7 @@ import os
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any, cast
 
 SERVER = {
     "type": "remote",
@@ -39,13 +40,15 @@ def _atomic_write(path: Path, content: str | bytes, mode: int) -> None:
     try:
         os.fchmod(fd, mode)
         if isinstance(content, bytes):
-            stream = os.fdopen(fd, "wb")
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
         else:
-            stream = os.fdopen(fd, "w", encoding="utf-8")
-        with stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
@@ -76,9 +79,10 @@ def setup(
     if not token or "\n" in token:
         raise OpenCodeSetupError("Token must be non-empty and contain no newline.")
     secret_path = secret_dir / "opencode-token"
+    config: dict[str, Any]
     if config_path.exists():
         try:
-            config = json.loads(
+            parsed = json.loads(
                 config_path.read_text(encoding="utf-8"), object_pairs_hook=_object
             )
         except (json.JSONDecodeError, ValueError) as exc:
@@ -86,22 +90,25 @@ def setup(
                 f"Cannot safely edit {config_path} (malformed JSON or duplicate keys); "
                 "manually merge mcp.servers."
             ) from exc
-        if not isinstance(config, dict):
+        if not isinstance(parsed, dict):
             raise OpenCodeSetupError(
                 f"{config_path} must contain a JSON object; manually merge mcp.servers."
             )
+        config = cast(dict[str, Any], parsed)
     else:
         config = {"$schema": "https://opencode.ai/config.json"}
-    mcp = config.setdefault("mcp", {})
-    if not isinstance(mcp, dict):
+    mcp_raw = config.setdefault("mcp", {})
+    if not isinstance(mcp_raw, dict):
         raise OpenCodeSetupError(
             f"{config_path}: mcp must be an object; manually merge mcp.servers."
         )
-    servers = mcp.setdefault("servers", {})
-    if not isinstance(servers, dict):
+    mcp = cast(dict[str, Any], mcp_raw)
+    servers_raw = mcp.setdefault("servers", {})
+    if not isinstance(servers_raw, dict):
         raise OpenCodeSetupError(
             f"{config_path}: mcp.servers must be an object; manually merge."
         )
+    servers = cast(dict[str, Any], servers_raw)
     entry = dict(SERVER)
     entry["headers"] = {"Authorization": f"Bearer {{file:{secret_path}}}"}
     current = servers.get("harbor-ledger-memory")

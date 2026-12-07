@@ -23,7 +23,7 @@ def test_graph_marks_explicit_wikilink(tmp_path: Path) -> None:
     session = CatalogSession(bind=engine)
     try:
         ScanService(
-            VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), session
+            VaultBoundary(Settings(vault_path=tmp_path)), session
         ).full_scan()
         graph = GraphBuilder(session).build()
         edge = graph.get_edge_data("AI/INDEX.md", "AI/Knowledge/INDEX.md")
@@ -50,7 +50,7 @@ def test_graph_rebuild_is_equivalent_after_note_change(tmp_path: Path) -> None:
     engine = create_database(f"sqlite:///{tmp_path / 'catalog.db'}")
     session = CatalogSession(bind=engine)
     try:
-        service = ScanService(VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), session)
+        service = ScanService(VaultBoundary(Settings(vault_path=tmp_path)), session)
         service.full_scan()
         note.write_text(
             "---\ntype: knowledge\nstatus: active\n---\n# Two\n", encoding="utf-8"
@@ -62,7 +62,7 @@ def test_graph_rebuild_is_equivalent_after_note_change(tmp_path: Path) -> None:
         clean_session = CatalogSession(bind=clean_engine)
         try:
             ScanService(
-                VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), clean_session
+                VaultBoundary(Settings(vault_path=tmp_path)), clean_session
             ).full_scan()
             expected = set(GraphBuilder(clean_session).build().edges(keys=True))
         finally:
@@ -83,7 +83,7 @@ def test_graph_service_returns_deterministic_neighbours(tmp_path: Path) -> None:
     session = CatalogSession(bind=engine)
     try:
         ScanService(
-            VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), session
+            VaultBoundary(Settings(vault_path=tmp_path)), session
         ).full_scan()
         neighbours = GraphService(session).neighbours("AI/INDEX.md")
         assert neighbours[0].path == "AI/child.md"

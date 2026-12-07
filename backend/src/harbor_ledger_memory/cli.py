@@ -26,6 +26,7 @@ from harbor_ledger_memory.api.app import create_app
 from harbor_ledger_memory.catalog.database import CatalogSession, create_database
 from harbor_ledger_memory.catalog.models import Note
 from harbor_ledger_memory.config import (
+    ApiSettings,
     FolderAccess,
     FolderRule,
     Settings,
@@ -99,9 +100,9 @@ def demo_agent_private() -> None:
                 )
             settings = Settings(
                 vault_path=vault,
-                index_root=".",
+                index_root=PurePosixPath("."),
                 database_url=f"sqlite:///{base / 'demo.db'}",
-                api={"enabled": True},
+                api=ApiSettings(enabled=True),
                 agent_private_enabled=True,
             )
             tokens = TokenService(settings.database_url)

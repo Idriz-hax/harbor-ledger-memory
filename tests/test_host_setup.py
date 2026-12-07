@@ -146,6 +146,7 @@ def test_openclaw_returns_actionable_manual_instructions(tmp_path, monkeypatch):
     path.write_text("{ plugins: { slots: { memory: 'memory-core' } } }")
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
     instructions = setup_host("openclaw")
+    assert instructions is not None
     assert path.read_text().endswith("}")
     assert "cd integrations/openclaw" in instructions
     assert "npm pack" in instructions

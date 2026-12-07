@@ -83,6 +83,20 @@ class AdmittedFileSnapshot:
         return hashlib.sha256(self.content).hexdigest()
 
 
+@dataclass(frozen=True)
+class VaultFileSnapshot(AdmittedFileSnapshot):
+    """Snapshot from a content-inclusive read.
+
+    :meth:`VaultBoundary.read_file` and the content-inclusive branch of
+    :meth:`VaultBoundary.iter_admitted_snapshots` always read the file
+    body, so :attr:`content` is guaranteed present here.  Narrowing the
+    field type lets callers use the bytes directly instead of re-checking
+    the :class:`AdmittedFileSnapshot` ``bytes | None`` union.
+    """
+
+    content: bytes
+
+
 @dataclass
 class WriteResult:
     """Explicit outcome of an atomic write / removal operation.
@@ -226,7 +240,7 @@ class VaultBoundary:
 
     def read_file(
         self, identity: PurePosixPath, *, max_bytes: int | None = None
-    ) -> AdmittedFileSnapshot:
+    ) -> VaultFileSnapshot:
         """Return an immutable snapshot through no-follow dir-FD traversal.
 
         Raises :class:`VaultPathError` when the path is outside the index
@@ -1186,7 +1200,7 @@ class VaultBoundary:
 
     def _read_snapshot(
         self, identity: PurePosixPath, *, max_bytes: int | None = None
-    ) -> AdmittedFileSnapshot:
+    ) -> VaultFileSnapshot:
         """Read one admitted identity through no-follow directory handles."""
         self._check_index_root_integrity()
         if not self.is_readable(identity):
@@ -1239,7 +1253,7 @@ class VaultBoundary:
             sha256=hashlib.sha256(content).hexdigest(),
         )
 
-        return AdmittedFileSnapshot(
+        return VaultFileSnapshot(
             path=identity,
             content=content,
             file_size=after.st_size,
@@ -1372,7 +1386,9 @@ class VaultBoundary:
     # Snapshots (unchanged)
     # ------------------------------------------------------------------
 
-    def iter_admitted_snapshots(self, *, include_content: bool = True) -> Iterator[AdmittedFileSnapshot]:
+    def iter_admitted_snapshots(
+        self, *, include_content: bool = True
+    ) -> Iterator[AdmittedFileSnapshot]:
         """Yield verified immutable snapshots in normalized identity order.
 
         All traversal and reads are done through the held index-root FD using
@@ -1404,7 +1420,9 @@ class VaultBoundary:
                 continue
             if not stat.S_ISREG(st.st_mode):
                 continue
-            snap = self._read_snapshot_from_dir(root_fd, entry, vault_rel, include_content)
+            snap = self._read_snapshot_from_dir(
+                root_fd, entry, vault_rel, include_content
+            )
             if snap is not None:
                 snapshots[vault_rel.as_posix()] = snap
 
@@ -1427,7 +1445,9 @@ class VaultBoundary:
                         continue
                     if not stat.S_ISREG(st.st_mode):
                         continue
-                    snap = self._read_snapshot_from_dir(dir_fd, entry, vault_rel, include_content)
+                    snap = self._read_snapshot_from_dir(
+                        dir_fd, entry, vault_rel, include_content
+                    )
                     if snap is not None:
                         snapshots[vault_rel.as_posix()] = snap
         finally:
@@ -1471,14 +1491,18 @@ class VaultBoundary:
         if content is not None and len(content) != after.st_size:
             return None
 
-        version = FileVersion(
-            device=after.st_dev,
-            inode=after.st_ino,
-            size=after.st_size,
-            mtime_ns=after.st_mtime_ns,
-            ctime_ns=after.st_ctime_ns,
-            sha256=hashlib.sha256(content).hexdigest(),
-        ) if content is not None else None
+        version = (
+            FileVersion(
+                device=after.st_dev,
+                inode=after.st_ino,
+                size=after.st_size,
+                mtime_ns=after.st_mtime_ns,
+                ctime_ns=after.st_ctime_ns,
+                sha256=hashlib.sha256(content).hexdigest(),
+            )
+            if content is not None
+            else None
+        )
         return AdmittedFileSnapshot(
             path=identity,
             content=content,

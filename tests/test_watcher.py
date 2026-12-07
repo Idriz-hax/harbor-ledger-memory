@@ -2,21 +2,24 @@
 
 import hashlib
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Event, Thread
 
-from harbor_ledger_memory.config import FolderRule, Settings
+import pytest
+
+from harbor_ledger_memory.config import FolderAccess, FolderRule, Settings
 from harbor_ledger_memory.services.live_traversal import LiveTraversalPublisher
 from harbor_ledger_memory.services.scan import (
     FullScanRequired,
     ScanDiagnostic,
     ScanResult,
+    ScanService,
 )
 from harbor_ledger_memory.vault.boundary import VaultBoundary
 from harbor_ledger_memory.watcher import VaultWatchService
 
 
-class _FakeScanService:
+class _FakeScanService(ScanService):
     def __init__(self) -> None:
         self.calls = 0
         self.incremental_calls = []
@@ -25,11 +28,11 @@ class _FakeScanService:
     def set_live_traversal(self, publisher: object) -> None:
         self.publisher = publisher
 
-    def full_scan(self) -> ScanResult:
+    def full_scan(self, *args: object, **kwargs: object) -> ScanResult:
         self.calls += 1
         return ScanResult(0, 0, ())
 
-    def incremental_scan(self, paths: tuple[str, ...]) -> ScanResult:
+    def incremental_scan(self, paths: list[str] | tuple[str, ...]) -> ScanResult:
         self.incremental_calls.append(paths)
         return self.full_scan()
 
@@ -45,7 +48,9 @@ def test_watcher_coalesces_atomic_save_and_ignores_unadmitted_paths(
     outside.write_text("private", encoding="utf-8")
     fake = _FakeScanService()
     watcher = VaultWatchService(
-        VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path, index_root="AI")), fake, debounce_seconds=1,
+        VaultBoundary(Settings(vault_path=tmp_path, index_root=PurePosixPath("AI"))),
+        fake,
+        debounce_seconds=1,
         min_scan_interval_seconds=0,
     )
 
@@ -64,7 +69,7 @@ def test_watcher_ignores_rewrite_with_unchanged_content(tmp_path: Path) -> None:
     note.write_text("# Note\n", encoding="utf-8")
     fake = _FakeScanService()
     watcher = VaultWatchService(
-        VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)),
+        VaultBoundary(Settings(vault_path=tmp_path)),
         fake,
         min_scan_interval_seconds=0,
     )
@@ -86,7 +91,7 @@ def test_full_scan_hashes_seed_unchanged_event_suppression(tmp_path: Path) -> No
     note.write_text("# Note\n", encoding="utf-8")
 
     class HashedScan(_FakeScanService):
-        def full_scan(self) -> ScanResult:
+        def full_scan(self, *args: object, **kwargs: object) -> ScanResult:
             self.calls += 1
             return ScanResult(
                 1,
@@ -97,7 +102,7 @@ def test_full_scan_hashes_seed_unchanged_event_suppression(tmp_path: Path) -> No
 
     fake = HashedScan()
     watcher = VaultWatchService(
-        VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)),
+        VaultBoundary(Settings(vault_path=tmp_path)),
         fake,
         min_scan_interval_seconds=0,
     )
@@ -113,7 +118,7 @@ def test_watcher_composes_publisher_into_scan_service(tmp_path: Path) -> None:
     publisher = LiveTraversalPublisher()
     fake = _FakeScanService()
     VaultWatchService(
-        VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)),
+        VaultBoundary(Settings(vault_path=tmp_path)),
         fake,
         live_traversal=publisher,
     )
@@ -127,11 +132,15 @@ def test_watcher_ignores_denied_subtrees(tmp_path: Path) -> None:
     allowed.write_text("allowed", encoding="utf-8")
     denied.write_text("denied", encoding="utf-8")
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
-        folder_rules=(FolderRule(path="Private", access="deny"),),
+        vault_path=tmp_path,
+        folder_rules=(
+            FolderRule(path=PurePosixPath("Private"), access=FolderAccess("deny")),
+        ),
     )
     fake = _FakeScanService()
-    watcher = VaultWatchService(VaultBoundary(settings), fake, debounce_seconds=1, min_scan_interval_seconds=0)
+    watcher = VaultWatchService(
+        VaultBoundary(settings), fake, debounce_seconds=1, min_scan_interval_seconds=0
+    )
 
     watcher.handle_event(denied)
     watcher.handle_event(allowed)
@@ -149,7 +158,7 @@ def test_watcher_retries_one_transient_scan_failure(tmp_path: Path) -> None:
     note.write_text("# Note\n", encoding="utf-8")
 
     class FlakyScan(_FakeScanService):
-        def full_scan(self) -> ScanResult:
+        def full_scan(self, *args: object, **kwargs: object) -> ScanResult:
             self.calls += 1
             if self.calls == 1:
                 raise ValueError("partial write")
@@ -157,7 +166,9 @@ def test_watcher_retries_one_transient_scan_failure(tmp_path: Path) -> None:
 
     fake = FlakyScan()
     watcher = VaultWatchService(
-        VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), fake, debounce_seconds=1,
+        VaultBoundary(Settings(vault_path=tmp_path)),
+        fake,
+        debounce_seconds=1,
         min_scan_interval_seconds=0,
     )
     watcher.handle_event(note)
@@ -167,7 +178,9 @@ def test_watcher_retries_one_transient_scan_failure(tmp_path: Path) -> None:
     assert watcher.scan_calls == 2
 
 
-def test_frontmatter_diagnostics_do_not_requeue_but_file_read_does(tmp_path: Path) -> None:
+def test_frontmatter_diagnostics_do_not_requeue_but_file_read_does(
+    tmp_path: Path,
+) -> None:
     note = tmp_path / "note.md"
     note.write_text("# note", encoding="utf-8")
 
@@ -176,36 +189,50 @@ def test_frontmatter_diagnostics_do_not_requeue_but_file_read_does(tmp_path: Pat
             super().__init__()
             self.code = code
 
-        def full_scan(self) -> ScanResult:
+        def full_scan(self, *args: object, **kwargs: object) -> ScanResult:
             self.calls += 1
             return ScanResult(0, 0, (ScanDiagnostic(self.code, "bad", "note.md"),))
 
-    for code, should_retry in (("frontmatter.field.invalid", False), ("file.read", True)):
+    for code, should_retry in (
+        ("frontmatter.field.invalid", False),
+        ("file.read", True),
+    ):
         fake = DiagnosticScan(code)
-        watcher = VaultWatchService(VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), fake)
+        watcher = VaultWatchService(
+            VaultBoundary(Settings(vault_path=tmp_path)), fake
+        )
         watcher.handle_event(note)
         watcher.flush()
         assert bool(watcher._pending) is should_retry
 
 
-def test_non_markdown_event_does_not_stat(tmp_path: Path, monkeypatch: object) -> None:
-    watcher = VaultWatchService(VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), _FakeScanService())
+def test_non_markdown_event_does_not_stat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watcher = VaultWatchService(
+        VaultBoundary(Settings(vault_path=tmp_path)), _FakeScanService()
+    )
+
     def fail(*args: object, **kwargs: object) -> bool:
         raise AssertionError("stat called")
+
     monkeypatch.setattr(Path, "is_symlink", fail)
     watcher.handle_event(tmp_path / "not-markdown.txt")
 
 
 def test_incremental_scan_falls_back_for_full_scan_required(tmp_path: Path) -> None:
     class MissingPath(_FakeScanService):
-        def incremental_scan(self, paths: tuple[str, ...]) -> ScanResult:
+        def incremental_scan(self, paths: list[str] | tuple[str, ...]) -> ScanResult:
             raise FullScanRequired("structural change")
 
     note = tmp_path / "note.md"
     note.write_text("note", encoding="utf-8")
     fake = MissingPath()
-    watcher = VaultWatchService(VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), fake,
-                                min_scan_interval_seconds=0)
+    watcher = VaultWatchService(
+        VaultBoundary(Settings(vault_path=tmp_path)),
+        fake,
+        min_scan_interval_seconds=0,
+    )
     watcher.handle_event(note)
     watcher.flush()
     assert fake.calls == 1
@@ -223,8 +250,10 @@ def test_successful_scan_wakes_embedding_reconciliation(tmp_path: Path) -> None:
     note.write_text("note", encoding="utf-8")
     wakeup = Wakeup()
     watcher = VaultWatchService(
-        VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), _FakeScanService(),
-        min_scan_interval_seconds=0, reconciliation_wakeup=wakeup,
+        VaultBoundary(Settings(vault_path=tmp_path)),
+        _FakeScanService(),
+        min_scan_interval_seconds=0,
+        reconciliation_wakeup=wakeup,
     )
     watcher.handle_event(note)
     watcher.flush()
@@ -233,7 +262,7 @@ def test_successful_scan_wakes_embedding_reconciliation(tmp_path: Path) -> None:
 
 def test_failed_scan_does_not_wake_embedding_reconciliation(tmp_path: Path) -> None:
     class FailedScan(_FakeScanService):
-        def incremental_scan(self, paths: tuple[str, ...]) -> ScanResult:
+        def incremental_scan(self, paths: list[str] | tuple[str, ...]) -> ScanResult:
             raise ValueError("scan failed")
 
     class Wakeup:
@@ -246,8 +275,10 @@ def test_failed_scan_does_not_wake_embedding_reconciliation(tmp_path: Path) -> N
     note.write_text("note", encoding="utf-8")
     wakeup = Wakeup()
     watcher = VaultWatchService(
-        VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), FailedScan(),
-        min_scan_interval_seconds=0, reconciliation_wakeup=wakeup,
+        VaultBoundary(Settings(vault_path=tmp_path)),
+        FailedScan(),
+        min_scan_interval_seconds=0,
+        reconciliation_wakeup=wakeup,
     )
     watcher.handle_event(note)
     assert watcher.flush() is None
@@ -262,8 +293,10 @@ def test_wakeup_error_does_not_turn_success_into_scan_failure(tmp_path: Path) ->
     note = tmp_path / "note.md"
     note.write_text("note", encoding="utf-8")
     watcher = VaultWatchService(
-        VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), _FakeScanService(),
-        min_scan_interval_seconds=0, reconciliation_wakeup=BrokenWakeup(),
+        VaultBoundary(Settings(vault_path=tmp_path)),
+        _FakeScanService(),
+        min_scan_interval_seconds=0,
+        reconciliation_wakeup=BrokenWakeup(),
     )
     watcher.handle_event(note)
     assert watcher.flush() is not None
@@ -299,7 +332,8 @@ def test_observer_restart_failure_is_diagnosed_and_can_retry(tmp_path: Path) -> 
         return Observer()
 
     watcher = VaultWatchService(
-        VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), _FakeScanService(),
+        VaultBoundary(Settings(vault_path=tmp_path)),
+        _FakeScanService(),
         observer_factory=factory,
     )
     watcher.start()
@@ -316,8 +350,12 @@ def test_live_flushes_respect_minimum_interval(tmp_path: Path) -> None:
     note = ai / "note.md"
     note.write_text("# note", encoding="utf-8")
     fake = _FakeScanService()
-    watcher = VaultWatchService(VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), fake,
-                                debounce_seconds=0.01, min_scan_interval_seconds=0.08)
+    watcher = VaultWatchService(
+        VaultBoundary(Settings(vault_path=tmp_path)),
+        fake,
+        debounce_seconds=0.01,
+        min_scan_interval_seconds=0.08,
+    )
     watcher.start()
     try:
         watcher.handle_event(note)
@@ -340,7 +378,8 @@ def test_direct_flush_is_rate_limited_without_consuming_pending(tmp_path: Path) 
     note.write_text("# note", encoding="utf-8")
     fake = _FakeScanService()
     watcher = VaultWatchService(
-        VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), fake,
+        VaultBoundary(Settings(vault_path=tmp_path)),
+        fake,
         min_scan_interval_seconds=1,
     )
     watcher.handle_event(note)
@@ -365,7 +404,7 @@ def test_watcher_stop_waits_for_active_scan(tmp_path: Path) -> None:
             self.scan_released = Event()
             self.scan_active = Event()
 
-        def full_scan(self) -> ScanResult:
+        def full_scan(self, *args: object, **kwargs: object) -> ScanResult:
             self.calls += 1
             self.scan_active.set()
             self.scan_started.set()
@@ -393,7 +432,7 @@ def test_watcher_stop_waits_for_active_scan(tmp_path: Path) -> None:
 
     fake = BlockingScan()
     watcher = VaultWatchService(
-        VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)),
+        VaultBoundary(Settings(vault_path=tmp_path)),
         fake,
         debounce_seconds=0.05,
         observer_factory=FakeObserver,
@@ -449,7 +488,7 @@ def test_watcher_restarts_observer_after_it_stops_being_alive(tmp_path: Path) ->
     observers: list[FakeObserver] = []
     replacement_started = Event()
     watcher = VaultWatchService(
-        VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)),
+        VaultBoundary(Settings(vault_path=tmp_path)),
         _FakeScanService(),
         debounce_seconds=0.01,
         observer_factory=FakeObserver,

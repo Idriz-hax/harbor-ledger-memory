@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from typer.testing import CliRunner
@@ -8,6 +9,11 @@ from harbor_ledger_memory.cli import app
 from harbor_ledger_memory.config import MemorySettings, Settings
 from harbor_ledger_memory.services import doctor
 from harbor_ledger_memory.services.doctor import run_doctor
+
+
+def _checks(report: dict[str, object]) -> list[dict[str, Any]]:
+    """Narrow the heterogeneous doctor report down to its checks list."""
+    return cast(list[dict[str, Any]], report["checks"])
 
 
 def test_doctor_json_has_stable_checks_and_is_read_only(tmp_path: Path) -> None:
@@ -47,7 +53,7 @@ def test_doctor_text_shape_and_missing_vault_are_stable(tmp_path: Path) -> None:
             database_url=f"sqlite:///{tmp_path / 'missing.db'}",
         )
     )
-    assert next(c for c in report["checks"] if c["name"] == "vault")["status"] == "fail"
+    assert next(c for c in _checks(report) if c["name"] == "vault")["status"] == "fail"
     assert not (tmp_path / "missing.db").exists()
 
 
@@ -63,7 +69,7 @@ def test_doctor_embedding_modes_are_actionable_without_writes(
     )
     lexical = run_doctor(settings=settings)
     assert (
-        next(c for c in lexical["checks"] if c["name"] == "embeddings")["status"]
+        next(c for c in _checks(lexical) if c["name"] == "embeddings")["status"]
         == "pass"
     )
     configured = settings.model_copy(
@@ -71,7 +77,7 @@ def test_doctor_embedding_modes_are_actionable_without_writes(
     )
     monkeypatch.setattr(doctor, "embedding_runtime_available", lambda: False)
     report = run_doctor(settings=configured)
-    embedding = next(c for c in report["checks"] if c["name"] == "embeddings")
+    embedding = next(c for c in _checks(report) if c["name"] == "embeddings")
     assert embedding["status"] == "fail"
     assert not (tmp_path / "missing.db").exists()
 
@@ -103,7 +109,7 @@ def test_doctor_url_probe_reports_stale_version_without_url_or_secrets(
         settings=Settings(vault_path=tmp_path, database_url="sqlite:///:memory:"),
         url="http://127.0.0.1:8765?token=secret",
     )
-    server = next(c for c in report["checks"] if c["name"] == "server")
+    server = next(c for c in _checks(report) if c["name"] == "server")
     assert server["status"] == "warn"
     assert "secret" not in json.dumps(report)
 
@@ -118,6 +124,6 @@ def test_doctor_rejects_remote_url_before_network_request(
 
     monkeypatch.setattr(doctor, "urlopen", unexpected_request)
     report = run_doctor(settings=settings, url="https://example.com:443/health")
-    server = next(c for c in report["checks"] if c["name"] == "server")
+    server = next(c for c in _checks(report) if c["name"] == "server")
     assert server["status"] == "fail"
     assert report["exit_code"] == 2

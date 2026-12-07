@@ -185,39 +185,81 @@ class TestShortTermCache:
             "AI/z-cache.md",
         ]
 
-    def test_explicit_project_suppresses_conflicting_recent_paths(self, tmp_path: Path) -> None:
+    def test_explicit_project_suppresses_conflicting_recent_paths(
+        self, tmp_path: Path
+    ) -> None:
         _, session = _make_session(tmp_path)
-        _seed_notes(session, [
-            {"path": "projects/current/status.md", "title": "Current", "content": "migration"},
-            {"path": "projects/old/notes.md", "title": "Old", "content": "unrelated"},
-        ])
+        _seed_notes(
+            session,
+            [
+                {
+                    "path": "projects/current/status.md",
+                    "title": "Current",
+                    "content": "migration",
+                },
+                {
+                    "path": "projects/old/notes.md",
+                    "title": "Old",
+                    "content": "unrelated",
+                },
+            ],
+        )
         result = HybridRetrievalService(session, _SETTINGS).seeds(
-            "migration", active_project="projects/current/status.md",
+            "migration",
+            active_project="projects/current/status.md",
             recent_paths={"projects/old/notes.md": 1.0},
         )
         assert result[0].path == "projects/current/status.md"
 
-    def test_explicit_project_retains_same_project_recent_paths(self, tmp_path: Path) -> None:
+    def test_explicit_project_retains_same_project_recent_paths(
+        self, tmp_path: Path
+    ) -> None:
         _, session = _make_session(tmp_path)
-        _seed_notes(session, [
-            {"path": "projects/current/status.md", "title": "Current", "content": "migration"},
-            {"path": "projects/current/notes.md", "title": "Notes", "content": "unrelated"},
-        ])
+        _seed_notes(
+            session,
+            [
+                {
+                    "path": "projects/current/status.md",
+                    "title": "Current",
+                    "content": "migration",
+                },
+                {
+                    "path": "projects/current/notes.md",
+                    "title": "Notes",
+                    "content": "unrelated",
+                },
+            ],
+        )
         result = HybridRetrievalService(session, _SETTINGS).seeds(
-            "migration", active_project="projects/current/status.md",
+            "migration",
+            active_project="projects/current/status.md",
             recent_paths={"projects/current/notes.md": 1.0},
         )
-        assert any(candidate.path == "projects/current/notes.md" for candidate in result)
+        assert any(
+            candidate.path == "projects/current/notes.md" for candidate in result
+        )
 
     def test_no_context_keeps_global_lexical_discovery(self, tmp_path: Path) -> None:
         _, session = _make_session(tmp_path)
-        _seed_notes(session, [
-            {"path": "projects/one/answer.md", "title": "Answer", "content": "global discovery"},
-            {"path": "projects/two/answer.md", "title": "Answer", "content": "global discovery"},
-        ])
+        _seed_notes(
+            session,
+            [
+                {
+                    "path": "projects/one/answer.md",
+                    "title": "Answer",
+                    "content": "global discovery",
+                },
+                {
+                    "path": "projects/two/answer.md",
+                    "title": "Answer",
+                    "content": "global discovery",
+                },
+            ],
+        )
         result = HybridRetrievalService(session, _SETTINGS).seeds("global discovery")
         assert {candidate.path for candidate in result} == {
-            "projects/one/answer.md", "projects/two/answer.md"
+            "projects/one/answer.md",
+            "projects/two/answer.md",
         }
 
 
@@ -396,17 +438,27 @@ class TestScoreClamping:
 
     def test_distinct_strong_matches_do_not_tie(self, tmp_path: Path) -> None:
         _, session = _make_session(tmp_path)
-        _seed_notes(session, [
-            {"path": "a/topic.md", "title": "topic", "content": "topic"},
-            {"path": "z/topic.md", "title": "topic", "content": "topic", "summary": "topic"},
-        ])
+        _seed_notes(
+            session,
+            [
+                {"path": "a/topic.md", "title": "topic", "content": "topic"},
+                {
+                    "path": "z/topic.md",
+                    "title": "topic",
+                    "content": "topic",
+                    "summary": "topic",
+                },
+            ],
+        )
         candidates = HybridRetrievalService(session).seeds("topic")
         assert candidates[0].path == "z/topic.md"
         assert candidates[0].retrieval_score > candidates[1].retrieval_score
 
     def test_partial_fts_match_is_returned(self, tmp_path: Path) -> None:
         _, session = _make_session(tmp_path)
-        _seed_notes(session, [{"path": "a/note.md", "title": "Note", "content": "knowledge"}])
+        _seed_notes(
+            session, [{"path": "a/note.md", "title": "Note", "content": "knowledge"}]
+        )
         candidates = HybridRetrievalService(session).seeds("knowledge management")
         assert [candidate.path for candidate in candidates] == ["a/note.md"]
         assert "Full-text match" in candidates[0].reasons
@@ -441,43 +493,79 @@ class TestSemanticSimilarity:
     """Semantic similarity should boost non-lexical candidates."""
 
     def test_semantic_only_hit_ranks_above_many_lexical_hits(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_embedding_runtime: None
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_embedding_runtime: None,
     ) -> None:
         _, session = _make_session(tmp_path)
-        _seed_notes(session, [
-            {"path": f"a/{i:03}.md", "title": "Note", "content": "knowledge management"}
-            for i in range(60)
-        ] + [{"path": "z/relevant.md", "title": "Concept", "content": "unrelated"}])
-        session.add(NoteEmbedding(
-            note_path="z/relevant.md", embedding_blob=_blob_for((1.0, 0.0)),
-            model_name="test-model", created_at="2026-08-09T00:00:00",
-        ))
+        _seed_notes(
+            session,
+            [
+                {
+                    "path": f"a/{i:03}.md",
+                    "title": "Note",
+                    "content": "knowledge management",
+                }
+                for i in range(60)
+            ]
+            + [{"path": "z/relevant.md", "title": "Concept", "content": "unrelated"}],
+        )
+        session.add(
+            NoteEmbedding(
+                note_path="z/relevant.md",
+                embedding_blob=_blob_for((1.0, 0.0)),
+                model_name="test-model",
+                created_at="2026-08-09T00:00:00",
+            )
+        )
         session.commit()
         monkeypatch.setattr(embeddings_module, "EmbeddingService", FakeEmbeddingService)
         monkeypatch.setattr(retrieval_module, "EmbeddingService", FakeEmbeddingService)
         seeds = HybridRetrievalService(
-            session, QuerySettings(max_seed_nodes=50),
-            memory_settings=MemorySettings(HLM_EMBEDDING_MODEL="test-model"),
+            session,
+            QuerySettings(max_seed_nodes=50),
+            memory_settings=MemorySettings(embedding_model="test-model"),
         ).seeds("knowledge management")
         assert len(seeds) == 50
         assert seeds[0].path == "z/relevant.md"
         assert seeds[0].reasons == ("Semantic similarity (1.00)",)
 
     def test_partial_semantic_hit_ranks_above_many_lexical_hits(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mock_embedding_runtime: None
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_embedding_runtime: None,
     ) -> None:
         _, session = _make_session(tmp_path)
-        _seed_notes(session, [
-            {"path": f"a/{i:03}.md", "title": "Note", "content": "knowledge management"}
-            for i in range(60)
-        ] + [{"path": "z/relevant.md", "title": "Note", "content": "knowledge"}])
-        session.add(NoteEmbedding(note_path="z/relevant.md", embedding_blob=_blob_for((1.0, 0.0)),
-                                  model_name="test-model", created_at="2026-08-09T00:00:00"))
+        _seed_notes(
+            session,
+            [
+                {
+                    "path": f"a/{i:03}.md",
+                    "title": "Note",
+                    "content": "knowledge management",
+                }
+                for i in range(60)
+            ]
+            + [{"path": "z/relevant.md", "title": "Note", "content": "knowledge"}],
+        )
+        session.add(
+            NoteEmbedding(
+                note_path="z/relevant.md",
+                embedding_blob=_blob_for((1.0, 0.0)),
+                model_name="test-model",
+                created_at="2026-08-09T00:00:00",
+            )
+        )
         session.commit()
         monkeypatch.setattr(embeddings_module, "EmbeddingService", FakeEmbeddingService)
         monkeypatch.setattr(retrieval_module, "EmbeddingService", FakeEmbeddingService)
-        seeds = HybridRetrievalService(session, QuerySettings(max_seed_nodes=50),
-            memory_settings=MemorySettings(HLM_EMBEDDING_MODEL="test-model")).seeds("knowledge management")
+        seeds = HybridRetrievalService(
+            session,
+            QuerySettings(max_seed_nodes=50),
+            memory_settings=MemorySettings(embedding_model="test-model"),
+        ).seeds("knowledge management")
         assert any(seed.path == "z/relevant.md" for seed in seeds)
 
     def test_semantic_only_note_is_a_seed_when_embeddings_are_enabled(
@@ -528,7 +616,7 @@ class TestSemanticSimilarity:
         )
         seeds = HybridRetrievalService(
             session,
-            memory_settings=MemorySettings(HLM_EMBEDDING_MODEL="test-model"),
+            memory_settings=MemorySettings(embedding_model="test-model"),
         ).seeds("unrelated words")
 
         semantic_seed = next(
@@ -573,7 +661,7 @@ class TestSemanticSimilarity:
         )
         seeds = HybridRetrievalService(
             session,
-            memory_settings=MemorySettings(HLM_EMBEDDING_MODEL="test-model"),
+            memory_settings=MemorySettings(embedding_model="test-model"),
         ).seeds("unrelated words", active_project="AI/Projects")
 
         assert [seed.path for seed in seeds] == [
@@ -632,7 +720,7 @@ class TestSemanticSimilarity:
         session.commit()
 
         # Query for semantically related but lexically different terms
-        memory = MemorySettings(HLM_EMBEDDING_MODEL="all-MiniLM-L6-v2")
+        memory = MemorySettings(embedding_model="all-MiniLM-L6-v2")
         retrieval = HybridRetrievalService(
             session,
             memory_settings=memory,
@@ -690,7 +778,7 @@ class TestSemanticSimilarity:
         session.commit()
 
         seeds = HybridRetrievalService(
-            session, memory_settings=MemorySettings(HLM_EMBEDDING_MODEL="test-model")
+            session, memory_settings=MemorySettings(embedding_model="test-model")
         ).seeds("memory")
 
         # The lexical hit is returned, but without any semantic contribution.

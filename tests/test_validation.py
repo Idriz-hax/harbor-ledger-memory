@@ -27,7 +27,7 @@ def test_validation_reports_broken_links_and_orphans(tmp_path: Path) -> None:
     session = CatalogSession(bind=engine)
     try:
         ScanService(
-            VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), session
+            VaultBoundary(Settings(vault_path=tmp_path)), session
         ).full_scan()
         report = ValidationService(session).run()
         codes = {finding.code for finding in report.findings}
@@ -82,7 +82,7 @@ def test_validation_reports_ambiguous_links_unresolved_parents_and_missing_child
     session = CatalogSession(bind=engine)
     try:
         ScanService(
-            VaultBoundary(Settings(HLM_VAULT_PATH=tmp_path)), session
+            VaultBoundary(Settings(vault_path=tmp_path)), session
         ).full_scan()
         report = ValidationService(session).run()
         codes = {finding.code for finding in report.findings}

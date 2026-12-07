@@ -19,12 +19,24 @@ def _create() -> None:
         sa.Column("created_at", sa.String(128), nullable=False),
         sa.Column("active", sa.Boolean(), nullable=False, server_default=sa.false()),
     )
-    op.create_index("ix_graph_projection_versions_created_at", "graph_projection_versions", ["created_at"])
-    op.create_index("ix_graph_projection_versions_active", "graph_projection_versions", ["active"])
+    op.create_index(
+        "ix_graph_projection_versions_created_at",
+        "graph_projection_versions",
+        ["created_at"],
+    )
+    op.create_index(
+        "ix_graph_projection_versions_active", "graph_projection_versions", ["active"]
+    )
     op.create_table(
         "graph_node_facts",
         sa.Column("id", sa.String(64), primary_key=True),
-        sa.Column("version_id", sa.String(64), sa.ForeignKey("graph_projection_versions.id", ondelete="CASCADE"), nullable=False, primary_key=True),
+        sa.Column(
+            "version_id",
+            sa.String(64),
+            sa.ForeignKey("graph_projection_versions.id", ondelete="CASCADE"),
+            nullable=False,
+            primary_key=True,
+        ),
         sa.Column("path", sa.String(512), nullable=False),
         sa.Column("parent_folder", sa.String(512), nullable=False),
         sa.Column("top_folder", sa.String(512), nullable=False),
@@ -36,7 +48,13 @@ def _create() -> None:
     op.create_table(
         "graph_edge_facts",
         sa.Column("id", sa.String(64), primary_key=True),
-        sa.Column("version_id", sa.String(64), sa.ForeignKey("graph_projection_versions.id", ondelete="CASCADE"), nullable=False, primary_key=True),
+        sa.Column(
+            "version_id",
+            sa.String(64),
+            sa.ForeignKey("graph_projection_versions.id", ondelete="CASCADE"),
+            nullable=False,
+            primary_key=True,
+        ),
         sa.Column("source", sa.String(512), nullable=False),
         sa.Column("target", sa.String(512), nullable=False),
         sa.Column("edge_type", sa.String(64), nullable=False),

@@ -3,6 +3,7 @@
 import asyncio
 from pathlib import Path, PurePosixPath
 
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from conftest import wait_for_initial_scan
@@ -42,7 +43,8 @@ def test_traversal_stream_requires_auth_and_filters_paths(tmp_path: Path) -> Non
         route = next(
             route
             for route in app.routes
-            if getattr(route, "path", None) == "/api/v1/graph/traversal/stream"
+            if isinstance(route, APIRoute)
+            and route.path == "/api/v1/graph/traversal/stream"
         )
         record = app.state.token_service.verify(token)
         response = route.endpoint(
@@ -89,7 +91,8 @@ def test_traversal_stream_disconnect_does_not_persist_activity(tmp_path: Path) -
             route = next(
                 route
                 for route in app.routes
-                if getattr(route, "path", None) == "/api/v1/graph/traversal/stream"
+                if isinstance(route, APIRoute)
+                and route.path == "/api/v1/graph/traversal/stream"
             )
             record = app.state.token_service.verify(token)
             response = route.endpoint(

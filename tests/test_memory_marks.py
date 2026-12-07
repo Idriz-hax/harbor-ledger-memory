@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy.orm import Session
 
 from harbor_ledger_memory.catalog.database import CatalogSession, create_database
 from harbor_ledger_memory.catalog.models import Note, QueryTrace
@@ -20,7 +21,7 @@ def _session(tmp_path):
     return engine, CatalogSession(bind=engine)
 
 
-def _seed(session: CatalogSession, trace_scope: MemoryMarkScope) -> str:
+def _seed(session: Session, trace_scope: MemoryMarkScope) -> str:
     session.add(
         Note(path="Public/note.md", title="Note", content="content", content_hash="h")
     )

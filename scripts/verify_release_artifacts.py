@@ -42,9 +42,7 @@ def release_version(
     versions: set[str] = set()
     for pattern in patterns:
         matches = [
-            match
-            for artifact in artifacts
-            if (match := pattern.match(artifact.name))
+            match for artifact in artifacts if (match := pattern.match(artifact.name))
         ]
         if len(matches) != 1:
             raise ValueError(
@@ -78,8 +76,8 @@ def verify_sdist_contents(path: Path) -> None:
         return
     names = members(path)
     assert not any(
-        "/web/node_modules/" in f"/{name.lstrip('/')}" or
-        name.endswith("/web/node_modules")
+        "/web/node_modules/" in f"/{name.lstrip('/')}"
+        or name.endswith("/web/node_modules")
         for name in names
     ), f"dependency tree included in source distribution: {path}"
 
@@ -158,7 +156,10 @@ def main() -> None:
                 f"project metadata {version}"
             )
         web_dist = project / "web" / "dist"
-        if not (web_dist / "index.html").is_file() or not (web_dist / "assets").is_dir():
+        if (
+            not (web_dist / "index.html").is_file()
+            or not (web_dist / "assets").is_dir()
+        ):
             parser.error("built Web UI is missing from web/dist")
         print(f"verified source release metadata and Web UI for {version}")
         return

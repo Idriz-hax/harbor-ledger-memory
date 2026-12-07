@@ -1,4 +1,7 @@
 import tomllib
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -9,17 +12,23 @@ from harbor_ledger_memory.config import read_persistent_config, update_persisten
 
 
 class Answers:
-    def __init__(self, confirms, prompts):
-        self.confirms, self.prompts = iter(confirms), iter(prompts)
+    def __init__(self, confirms: Sequence[bool], prompts: Sequence[str]) -> None:
+        self.confirms: Iterator[bool] = iter(confirms)
+        self.prompts: Iterator[str] = iter(prompts)
 
-    def confirm(self, *args, **kwargs):
+    def confirm(self, *args: Any, **kwargs: Any) -> bool:
         return next(self.confirms)
 
-    def prompt(self, *args, **kwargs):
+    def prompt(self, *args: Any, **kwargs: Any) -> str:
         return next(self.prompts)
 
 
-def setup_with(monkeypatch, tmp_path, answers, output=None):
+def setup_with(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    answers: Answers,
+    output: list[str] | None = None,
+) -> tuple[Path, list[str]]:
     cfg = tmp_path / "config.toml"
     monkeypatch.setattr(setup_impl, "config_path", lambda: cfg)
     monkeypatch.setattr(
@@ -37,7 +46,7 @@ def setup_with(monkeypatch, tmp_path, answers, output=None):
     return cfg, output
 
 
-def baseconfirms(**options):
+def baseconfirms(**options: bool) -> list[bool]:
     return [
         options.get("ui", False),
         options.get("mcp", False),

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
 import ipaddress
 import json
 import logging
@@ -17,7 +16,7 @@ import traceback
 from collections.abc import AsyncGenerator, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from importlib import metadata as importlib_metadata
 from importlib import resources
 from pathlib import Path, PurePosixPath
@@ -127,12 +126,16 @@ class MemoryMarkRequest(BaseModel):
 logger = logging.getLogger(__name__)
 
 
-def _seconds_until_consistency_scan(now: datetime, scan_time: str, interval_hours: int) -> float:
+def _seconds_until_consistency_scan(
+    now: datetime, scan_time: str, interval_hours: int
+) -> float:
     hour, minute = map(int, scan_time.split(":"))
     next_run = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if next_run <= now:
         next_run += timedelta(days=1)
     return min(interval_hours * 3600, (next_run - now).total_seconds())
+
+
 _INITIAL_SCAN_RETRY_SECONDS = 30
 
 RECENT_RESOLVED_WRITE_LIMIT = 100
@@ -736,9 +739,10 @@ def create_app(
                     set_live_traversal(live_traversal)
                 stop_scan = threading.Event()
                 scan_ready = threading.Event()
-                embedding_wakeup = getattr(
-                    application.state, "embedding_reconciliation_wakeup", None
-                ) or threading.Event()
+                embedding_wakeup = (
+                    getattr(application.state, "embedding_reconciliation_wakeup", None)
+                    or threading.Event()
+                )
                 application.state.embedding_reconciliation_wakeup = embedding_wakeup
                 embedding_thread: threading.Thread | None = None
 
@@ -747,9 +751,13 @@ def create_app(
                     retry_delay = 1.0
                     while not stop_scan.is_set():
                         try:
-                            scan_result = scanner.full_scan(defer_embeddings=is_real_scanner)
+                            scan_result = scanner.full_scan(
+                                defer_embeddings=is_real_scanner
+                            )
                             if not is_real_scanner:
-                                activity_service.record("scan", _scan_activity_payload(scan_result))
+                                activity_service.record(
+                                    "scan", _scan_activity_payload(scan_result)
+                                )
                             if stop_scan.is_set():
                                 return
                             watcher = VaultWatchService(
@@ -764,6 +772,7 @@ def create_app(
                             if not is_real_scanner:
                                 return
                             if is_real_scanner and settings.memory.embedding_model:
+
                                 def reconcile() -> None:
                                     delay = 1.0
                                     while not stop_scan.is_set():
@@ -772,30 +781,40 @@ def create_app(
                                             worker.reconcile_embeddings()
                                             delay = 1.0
                                         except Exception:
-                                            logger.exception("Background embedding reconciliation failed")
+                                            logger.exception(
+                                                "Background embedding "
+                                                "reconciliation failed"
+                                            )
                                             if stop_scan.wait(delay):
                                                 break
                                             delay = min(300.0, delay * 2)
                                             continue
                                         finally:
-                                            worker._session.close()
+                                            worker.close()
                                         if stop_scan.is_set():
                                             break
                                         embedding_wakeup.wait()
                                         embedding_wakeup.clear()
                                         delay = 1.0
 
-                                embedding_thread = threading.Thread(target=reconcile, name="embedding-reconciliation")
+                                embedding_thread = threading.Thread(
+                                    target=reconcile, name="embedding-reconciliation"
+                                )
                                 embedding_thread.start()
                             return
                         except Exception:
-                            logger.exception("Initial scan or watcher startup failed; retrying")
+                            logger.exception(
+                                "Initial scan or watcher startup failed; retrying"
+                            )
                             if stop_scan.wait(retry_delay):
                                 return
                             retry_delay = min(300.0, retry_delay * 2)
 
-                scan_thread = threading.Thread(target=initial_scan, name="initial-vault-scan")
+                scan_thread = threading.Thread(
+                    target=initial_scan, name="initial-vault-scan"
+                )
                 scan_thread.start()
+
                 async def consistency_scans() -> None:
                     while not stop_scan.is_set():
                         now = datetime.now().astimezone()
@@ -805,8 +824,10 @@ def create_app(
                             settings.memory.daily_consistency_scan_hours,
                         )
                         try:
-                            await asyncio.wait_for(asyncio.sleep(delay), timeout=delay + 1)
-                        except asyncio.TimeoutError:
+                            await asyncio.wait_for(
+                                asyncio.sleep(delay), timeout=delay + 1
+                            )
+                        except TimeoutError:
                             pass
                         if stop_scan.is_set():
                             break
@@ -816,7 +837,7 @@ def create_app(
                         except Exception:
                             logger.exception("Scheduled consistency scan failed")
                         finally:
-                            worker._session.close()
+                            worker.close()
 
                 consistency_task = asyncio.create_task(consistency_scans())
                 await asyncio.to_thread(scan_ready.wait)
@@ -1226,7 +1247,7 @@ def create_app(
         )
 
     @application.post("/api/v1/notes/content/batch")
-    async def note_content_batch(
+    async def note_content_batch(  # pyright: ignore[reportUnusedFunction]
         request: Request,
         auth: AuthContext = Depends(authenticated),
     ) -> StreamingResponse:
@@ -1293,9 +1314,9 @@ def create_app(
         response_model=ScanResponse,
         dependencies=[Depends(require_any_write)],
     )
-    def trigger_scan(
+    def trigger_scan(  # pyright: ignore[reportUnusedFunction]
         auth: AuthContext = Depends(authenticated),
-    ) -> ScanResponse:  # pyright: ignore[reportUnusedFunction]
+    ) -> ScanResponse:
         """Re-run a full vault scan, rebuilding the catalog projection."""
         scanner = ScanService.from_settings(settings)
         set_activity_service = getattr(scanner, "set_activity_service", None)
@@ -1356,7 +1377,7 @@ def create_app(
             engine.dispose()
 
     @application.post("/api/v1/moves", response_model=WriteProposalResponse)
-    def create_move(
+    def create_move(  # pyright: ignore[reportUnusedFunction]
         request: MoveRequest, auth: AuthContext = Depends(authenticated)
     ) -> WriteProposalResponse:
         engine = create_database(settings.database_url)
@@ -1384,7 +1405,7 @@ def create_app(
             engine.dispose()
 
     @application.post("/api/v1/deletes", response_model=WriteProposalResponse)
-    def create_delete(
+    def create_delete(  # pyright: ignore[reportUnusedFunction]
         request: DeleteRequest, auth: AuthContext = Depends(authenticated)
     ) -> WriteProposalResponse:
         engine = create_database(settings.database_url)
@@ -2265,7 +2286,7 @@ def create_app(
             engine.dispose()
 
     @application.post("/api/v1/marks/pin")
-    def mark_pin(
+    def mark_pin(  # pyright: ignore[reportUnusedFunction]
         request: MemoryMarkRequest,
         auth: AuthContext = Depends(require_any_write),
     ) -> dict[str, Any]:
@@ -2297,7 +2318,9 @@ def create_app(
             engine.dispose()
 
     @application.post("/api/v1/marks/reset")
-    def marks_reset(auth: AuthContext = Depends(require_any_write)) -> dict[str, Any]:
+    def marks_reset(  # pyright: ignore[reportUnusedFunction]
+        auth: AuthContext = Depends(require_any_write),
+    ) -> dict[str, Any]:
         engine = create_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
@@ -2314,7 +2337,9 @@ def create_app(
             engine.dispose()
 
     @application.get("/api/v1/marks/status")
-    def marks_status(auth: AuthContext = Depends(authenticated)) -> dict[str, Any]:
+    def marks_status(  # pyright: ignore[reportUnusedFunction]
+        auth: AuthContext = Depends(authenticated),
+    ) -> dict[str, Any]:
         marks = marks_list(auth)
         return {
             "count": len(marks),

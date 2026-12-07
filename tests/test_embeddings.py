@@ -2,8 +2,8 @@
 
 import logging
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import pytest
@@ -168,7 +168,9 @@ class TestEmbeddingServiceBlob:
         assert len(blob) == 384 * 4  # 4 bytes per float32
 
 
-def test_concurrent_first_use_constructs_model_once(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_concurrent_first_use_constructs_model_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from harbor_ledger_memory.services import embeddings as module
 
     monkeypatch.setattr(module, "_MODEL_CACHE", {})
@@ -182,9 +184,18 @@ def test_concurrent_first_use_constructs_model_once(monkeypatch: pytest.MonkeyPa
             with lock:
                 calls += 1
 
-    monkeypatch.setattr(module, "import_module", lambda _name: type("ST", (), {"SentenceTransformer": Runtime}))
+    monkeypatch.setattr(
+        module,
+        "import_module",
+        lambda _name: type("ST", (), {"SentenceTransformer": Runtime}),
+    )
     with ThreadPoolExecutor(max_workers=8) as pool:
-        models = list(pool.map(lambda _: module.EmbeddingService("single-flight")._load_model(), range(16)))
+        models = list(
+            pool.map(
+                lambda _: module.EmbeddingService("single-flight")._load_model(),
+                range(16),
+            )
+        )
     assert calls == 1
     assert all(model is models[0] for model in models)
 
@@ -201,10 +212,11 @@ def test_effective_embedding_model_probe_is_single_flight(
     calls = 0
     calls_lock = threading.Lock()
 
-    def load(_service: object) -> _FakeSentenceTransformer:
+    def load(_service: object) -> object:
         nonlocal calls
         with calls_lock:
             calls += 1
+
         class Model:
             def encode(self, *_args: object, **_kwargs: object) -> _FakeEncodedVector:
                 return _FakeEncodedVector([1.0] * 384)
@@ -213,6 +225,7 @@ def test_effective_embedding_model_probe_is_single_flight(
 
     monkeypatch.setattr(module.EmbeddingService, "_load_model", load)
     with ThreadPoolExecutor(max_workers=2) as pool:
+
         def probe(_index: int) -> str | None:
             rendezvous.wait(timeout=2)
             return module.effective_embedding_model("single-flight-probe")
@@ -222,7 +235,9 @@ def test_effective_embedding_model_probe_is_single_flight(
     assert calls == 1
 
 
-def test_concurrent_encode_calls_are_serialized(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_concurrent_encode_calls_are_serialized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from harbor_ledger_memory.services import embeddings as module
 
     active = 0
@@ -242,9 +257,16 @@ def test_concurrent_encode_calls_are_serialized(monkeypatch: pytest.MonkeyPatch)
                 active -= 1
             return super().encode(texts, convert_to_numpy=convert_to_numpy)
 
-    monkeypatch.setattr(module.EmbeddingService, "_load_model", lambda _self: ConcurrentCheckModel())
+    monkeypatch.setattr(
+        module.EmbeddingService, "_load_model", lambda _self: ConcurrentCheckModel()
+    )
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda text: module.EmbeddingService("serialize").encode(text), ["one", "two"]))
+        results = list(
+            pool.map(
+                lambda text: module.EmbeddingService("serialize").encode(text),
+                ["one", "two"],
+            )
+        )
     assert len(results) == 2
     assert maximum_active == 1
 
@@ -399,7 +421,9 @@ class TestEffectiveEmbeddingModel:
         monkeypatch.setattr(
             embeddings_module, "embedding_runtime_available", lambda: True
         )
-        monkeypatch.setattr(embeddings_module.EmbeddingService, "_load_model", _fake_load_model)
+        monkeypatch.setattr(
+            embeddings_module.EmbeddingService, "_load_model", _fake_load_model
+        )
         with _captured_embedding_logs() as records:
             result = embeddings_module.effective_embedding_model("m")
 
@@ -407,10 +431,14 @@ class TestEffectiveEmbeddingModel:
         assert [r for r in records if r.levelno == logging.WARNING] == []
 
     @pytest.mark.parametrize("failure_stage", ["load", "encode"])
-    def test_broken_model_is_disabled_once(self, monkeypatch: pytest.MonkeyPatch, failure_stage: str) -> None:
+    def test_broken_model_is_disabled_once(
+        self, monkeypatch: pytest.MonkeyPatch, failure_stage: str
+    ) -> None:
         from harbor_ledger_memory.services import embeddings as embeddings_module
 
-        monkeypatch.setattr(embeddings_module, "embedding_runtime_available", lambda: True)
+        monkeypatch.setattr(
+            embeddings_module, "embedding_runtime_available", lambda: True
+        )
         attempts = []
 
         def load(_service):
@@ -426,8 +454,14 @@ class TestEffectiveEmbeddingModel:
 
         monkeypatch.setattr(embeddings_module.EmbeddingService, "_load_model", load)
         with _captured_embedding_logs() as records:
-            assert embeddings_module.effective_embedding_model(f"broken-{failure_stage}") is None
-            assert embeddings_module.effective_embedding_model(f"broken-{failure_stage}") is None
+            assert (
+                embeddings_module.effective_embedding_model(f"broken-{failure_stage}")
+                is None
+            )
+            assert (
+                embeddings_module.effective_embedding_model(f"broken-{failure_stage}")
+                is None
+            )
         assert len(attempts) == 1
         assert len([r for r in records if r.levelno == logging.WARNING]) == 1
 

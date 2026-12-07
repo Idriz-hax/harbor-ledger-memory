@@ -74,9 +74,7 @@ def _app(
         mcp=McpSettings(enabled=mcp_enabled),
         api=ApiSettings(enabled=api_enabled),
     )
-    return create_app(
-        settings, ui_origin=origin, ui_session_service=ui_session_service
-    )
+    return create_app(settings, ui_origin=origin, ui_session_service=ui_session_service)
 
 
 def test_lan_login_flags_failures_and_logout_csrf(tmp_path: Path) -> None:
@@ -181,7 +179,9 @@ def test_ui_mode_requires_authentication_outside_public_graph_mode(
                 authenticated.json(),
             )
 
-    anonymous_status, login_status, authenticated_status, payload = asyncio.run(exercise())
+    anonymous_status, login_status, authenticated_status, payload = asyncio.run(
+        exercise()
+    )
     assert anonymous_status == 401
     assert login_status == 303
     assert authenticated_status == 200
@@ -233,6 +233,7 @@ def test_lan_with_empty_verifier_disables_ui_auth_like_absent(
     # An empty-string verifier is treated as absent: the verifier itself can
     # never validate it, so the login gate must not lock the UI out.
     app = _app(tmp_path, password_verifier="", cidrs=("10.0.0.0/8",))
+
     async def exercise() -> tuple[int, int]:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, client=("10.1.2.3", 1)),
@@ -248,7 +249,14 @@ def test_lan_with_empty_verifier_disables_ui_auth_like_absent(
 def test_passwordless_api_recovers_from_stale_ui_session_cookie(
     tmp_path: Path,
 ) -> None:
-    app = _app(tmp_path, password_verifier=None, api_enabled=True, mcp_enabled=False, cidrs=("10.0.0.0/8",))
+    app = _app(
+        tmp_path,
+        password_verifier=None,
+        api_enabled=True,
+        mcp_enabled=False,
+        cidrs=("10.0.0.0/8",),
+    )
+
     async def exercise() -> tuple[int, int]:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, client=("10.1.2.3", 1)),
@@ -275,6 +283,7 @@ def test_passwordless_stale_cookie_recovery_fails_closed_at_session_capacity(
         ui_session_service=service,
         cidrs=("10.0.0.0/8",),
     )
+
     async def exercise() -> tuple[int, int]:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, client=("10.1.2.3", 1)),
@@ -298,6 +307,7 @@ def test_passwordless_root_fails_closed_at_session_capacity(tmp_path: Path) -> N
         ui_session_service=service,
         cidrs=("10.0.0.0/8",),
     )
+
     async def exercise() -> httpx.Response:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, client=("10.1.2.3", 1)),
@@ -448,11 +458,14 @@ def test_status_request_renews_idle_session_without_extending_absolute_expiry(
     app = _app(tmp_path, ui_session_service=service)
 
     with TestClient(app, base_url="http://hlm.local") as client:
-        assert client.post(
-            "/login",
-            data={"password": "correct horse"},
-            headers={"Origin": "http://hlm.local"},
-        ).status_code == 200
+        assert (
+            client.post(
+                "/login",
+                data={"password": "correct horse"},
+                headers={"Origin": "http://hlm.local"},
+            ).status_code
+            == 200
+        )
         now[0] = 4
         assert client.get("/api/v1/status").status_code == 200
         now[0] = 8

@@ -117,8 +117,10 @@ def test_boundary_narrows_root_and_excludes_denied_subtree(tmp_path: Path) -> No
     (tmp_path / "Other.md").write_text("outside")
     settings = Settings(
         vault_path=tmp_path,
-        index_root="Notes",
-        folder_rules=(FolderRule(path="Notes/Private", access=FolderAccess.DENY),),
+        index_root=PurePosixPath("Notes"),
+        folder_rules=(
+            FolderRule(path=PurePosixPath("Notes/Private"), access=FolderAccess.DENY),
+        ),
     )
 
     boundary = VaultBoundary(settings)

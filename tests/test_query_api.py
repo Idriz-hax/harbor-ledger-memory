@@ -58,7 +58,7 @@ def _seed_catalog_for_query(tmp_path: Path) -> Settings:
         engine.dispose()
 
     return Settings(
-        HLM_VAULT_PATH=tmp_path,
+        vault_path=tmp_path,
         database_url=f"sqlite:///{db_path}",
     )
 
@@ -287,7 +287,7 @@ def test_query_api_empty_catalog(tmp_path: Path) -> None:
     engine.dispose()
 
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
+        vault_path=tmp_path,
         database_url=f"sqlite:///{db_path}",
     )
     client = authed_client(settings)
@@ -307,7 +307,7 @@ def test_query_api_validates_request(tmp_path: Path) -> None:
     """POST /api/v1/queries returns 422 for invalid request body."""
     (tmp_path / "AI").mkdir()
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
+        vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
     )
     client = authed_client(settings)

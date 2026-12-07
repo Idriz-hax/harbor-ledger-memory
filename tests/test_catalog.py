@@ -25,6 +25,7 @@ from harbor_ledger_memory.catalog.models import (
 )
 from harbor_ledger_memory.domain.models import (
     Frontmatter,
+    FrozenDict,
     ParseDiagnostic,
     ParsedNote,
     Wikilink,
@@ -155,7 +156,7 @@ def test_persist_parsed_note_serializes_identity_metadata_and_links(
                 created="2026-01-01",
                 updated="2026-01-02",
                 summary="Cache notes",
-                extra={"custom": "value"},
+                extra=FrozenDict({"custom": "value"}),
             ),
             wikilinks=(
                 Wikilink(

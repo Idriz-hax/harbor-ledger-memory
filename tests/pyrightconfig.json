@@ -1,0 +1,9 @@
+{
+    "typeCheckingMode": "basic",
+    "include": ["."],
+    "exclude": ["**/__pycache__"],
+    "extraPaths": ["../backend/src", ".."],
+    "venvPath": "..",
+    "venv": ".venv",
+    "pythonVersion": "3.12"
+}

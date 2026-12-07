@@ -157,6 +157,10 @@ class ScanService:
             live_traversal=live_traversal,
         )
 
+    def close(self) -> None:
+        """Close the underlying catalog session."""
+        self._session.close()
+
     def full_scan(
         self,
         trace_id: str | None = None,

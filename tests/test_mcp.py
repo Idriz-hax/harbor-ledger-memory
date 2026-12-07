@@ -4,6 +4,7 @@ import asyncio
 import json
 from pathlib import Path, PurePosixPath
 from queue import Empty
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -116,7 +117,7 @@ def test_mcp_move_creation_denies_unreadable_affected_preview(tmp_path: Path) ->
     )
     settings = Settings(
         vault_path=tmp_path,
-        index_root="AI",
+        index_root=PurePosixPath("AI"),
         folder_rules=(
             FolderRule(path=PurePosixPath("AI"), access=FolderAccess.PROPOSE_WRITE),
         ),
@@ -155,7 +156,7 @@ def test_mcp_move_creation_denies_unreadable_affected_preview(tmp_path: Path) ->
 
 def test_mcp_status_policy_shape(tmp_path: Path) -> None:
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
+        vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'status.db'}",
     )
     activity = ActivityService(settings.database_url)
@@ -186,8 +187,8 @@ def test_mcp_scan_hides_unreadable_paths_for_limited_token(tmp_path: Path) -> No
         FolderRule(path=PurePosixPath("AI/Private"), access=FolderAccess.NONE),
     ]
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
-        index_root="AI",
+        vault_path=tmp_path,
+        index_root=PurePosixPath("AI"),
         database_url=f"sqlite:///{tmp_path / 'mcp.db'}",
     )
     activity = ActivityService(settings.database_url)
@@ -214,7 +215,7 @@ def test_mcp_query_and_write_publish_to_supplied_live_traversal(tmp_path: Path) 
         "# Target\n\ntelemetry target phrase", encoding="utf-8"
     )
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
+        vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'telemetry.db'}",
     )
     activity = ActivityService(settings.database_url)
@@ -274,7 +275,7 @@ def test_restricted_mcp_query_filters_outputs_and_side_effects(tmp_path: Path) -
         "# Secret\n\nunreadable secret phrase", encoding="utf-8"
     )
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
+        vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'restricted-query.db'}",
     )
     activity = ActivityService(settings.database_url)
@@ -343,7 +344,7 @@ def test_restricted_mcp_query_redacts_unreadable_summary_link(tmp_path: Path) ->
         "# Secret\n\nsecret phrase", encoding="utf-8"
     )
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
+        vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'restricted-summary.db'}",
     )
     activity = ActivityService(settings.database_url)
@@ -383,7 +384,7 @@ def test_restricted_mcp_feedback_rejects_unreadable_trace_path(tmp_path: Path) -
         "# Secret\n\nunreadable feedback phrase", encoding="utf-8"
     )
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
+        vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'restricted-feedback.db'}",
     )
     activity = ActivityService(settings.database_url)
@@ -441,8 +442,8 @@ def test_mcp_neighbours_rejects_out_of_scope_paths(tmp_path: Path) -> None:
     (tmp_path / "Public" / "inside.md").write_text("# Inside", encoding="utf-8")
     (tmp_path / "outside.md").write_text("# Outside", encoding="utf-8")
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
-        index_root="Public",
+        vault_path=tmp_path,
+        index_root=PurePosixPath("Public"),
         database_url=f"sqlite:///{tmp_path / 'graph.db'}",
     )
     activity = ActivityService(settings.database_url)
@@ -468,7 +469,7 @@ def test_mcp_read_note_and_explicit_batch_returns_complete_ordered_results(
     (tmp_path / "Public" / "large.md").write_text(large, encoding="utf-8")
     (tmp_path / "Public" / "small.md").write_text("# Small", encoding="utf-8")
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
+        vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'full-note.db'}",
     )
     activity = ActivityService(settings.database_url)
@@ -549,7 +550,7 @@ def test_mcp_feedback_applies_to_query_trace_and_rejects_invalid_paths(
         "# Selected\n\nfeedback target", encoding="utf-8"
     )
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
+        vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'feedback.db'}",
     )
     activity = ActivityService(settings.database_url)
@@ -609,7 +610,7 @@ def test_mcp_feedback_applies_to_query_trace_and_rejects_invalid_paths(
 def test_mounted_mcp_http_lifecycle_uses_app_lifespan(tmp_path: Path) -> None:
     (tmp_path / "Public").mkdir()
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
+        vault_path=tmp_path,
         folder_rules=(
             FolderRule(path=PurePosixPath("Public"), access=FolderAccess.PROPOSE_WRITE),
         ),
@@ -652,7 +653,7 @@ def test_mounted_mcp_http_lifecycle_uses_app_lifespan(tmp_path: Path) -> None:
 def test_mounted_mcp_uses_app_live_traversal_for_scan(tmp_path: Path) -> None:
     (tmp_path / "scan.md").write_text("# Scan target", encoding="utf-8")
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
+        vault_path=tmp_path,
         database_url=f"sqlite:///{tmp_path / 'mounted-live.db'}",
         mcp=McpSettings(enabled=True),
     )
@@ -664,9 +665,8 @@ def test_mounted_mcp_uses_app_live_traversal_for_scan(tmp_path: Path) -> None:
         with TestClient(application):
             # The MCP transport attached at /mcp closes over the same publisher
             # held by the application, rather than a process-global fallback.
-            mounted = next(
-                route.app for route in application.routes if route.path == "/mcp"
-            )
+            routes: list[Any] = application.routes
+            mounted = next(route.app for route in routes if route.path == "/mcp")
             server = mounted.state.mcp_server
             while subscription.get(timeout=1).node_path != "scan.md":
                 pass

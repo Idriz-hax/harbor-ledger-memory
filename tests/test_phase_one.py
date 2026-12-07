@@ -1,6 +1,6 @@
 """End-to-end Phase 1 verification using only an isolated fixture vault."""
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from harbor_ledger_memory.catalog.database import CatalogSession, create_database
 from harbor_ledger_memory.config import Settings
@@ -20,8 +20,8 @@ def test_phase_one_workflow_uses_only_the_ai_projection(tmp_path: Path) -> None:
     sentinel = tmp_path / "do-not-index.md"
     sentinel.write_text("outside AI", encoding="utf-8")
     settings = Settings(
-        HLM_VAULT_PATH=tmp_path,
-        index_root="AI",
+        vault_path=tmp_path,
+        index_root=PurePosixPath("AI"),
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
     )
 
