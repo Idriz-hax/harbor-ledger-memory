@@ -390,18 +390,16 @@ def validate_scope_values(
     index_root: PurePosixPath | str,
     folder_rules: tuple[FolderRule, ...] | list[FolderRule],
 ) -> None:
-    """Validate that rules are canonical, in scope, and unambiguous."""
-    root = PurePosixPath(index_root)
+    """Validate that rules are canonical and unambiguous.
+
+    Folder rule paths are vault-relative identities, so a rule may sit
+    outside the index root (the index root scopes what is indexed; the
+    rules scope what is accessible) — the boundary simply admits nothing
+    outside the index root regardless.
+    """
     rules = tuple(folder_rules)
     seen: dict[PurePosixPath, FolderAccess] = {}
     for rule in rules:
-        try:
-            rule.path.relative_to(root)
-        except ValueError as exc:
-            raise ValueError(
-                f"folder rule {rule.path.as_posix()!r} is outside index root "
-                f"{root.as_posix()!r}"
-            ) from exc
         previous = seen.get(rule.path)
         if previous is not None and previous is not rule.access:
             raise ValueError(f"conflicting folder rules at {rule.path.as_posix()!r}")

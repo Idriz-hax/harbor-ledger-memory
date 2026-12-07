@@ -231,14 +231,16 @@ def test_folder_rules_use_most_specific_access_and_reject_conflicts() -> None:
             ),
         )
 
-    with pytest.raises(ValidationError, match="outside index root"):
-        Settings(
-            vault_path=Path("."),
-            index_root=PurePosixPath("Notes"),
-            folder_rules=(
-                FolderRule(path=PurePosixPath("Other"), access=FolderAccess.DENY),
-            ),
-        )
+    # Folder rules are vault-relative: a rule outside the index root is
+    # accepted (the index root scopes indexing, not access).
+    settings = Settings(
+        vault_path=Path("."),
+        index_root=PurePosixPath("Notes"),
+        folder_rules=(
+            FolderRule(path=PurePosixPath("Other"), access=FolderAccess.DENY),
+        ),
+    )
+    assert settings.folder_rules[0].path.as_posix() == "Other"
 
 
 def test_persistent_config_precedes_defaults_but_env_wins(

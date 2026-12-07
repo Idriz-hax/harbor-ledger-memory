@@ -266,7 +266,7 @@ class QueryTrace(Base):
     query: Mapped[str] = mapped_column(Text, nullable=False)
     active_project: Mapped[str | None] = mapped_column(String(256), nullable=True)
     retrieval_settings: Mapped[str] = mapped_column(
-        Text, nullable=False
+        Text, nullable=False, default="{}"
     )  # JSON snapshot of QuerySettings
     schema_version: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="1", default=1

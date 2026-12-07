@@ -32,7 +32,9 @@ from harbor_ledger_memory.services.activity import ActivityService
 from harbor_ledger_memory.services.consolidation import ConsolidationService
 from harbor_ledger_memory.services.live_traversal import LiveTraversalPublisher
 from harbor_ledger_memory.services.memory_marks import MemoryMarkService, token_scope
+from harbor_ledger_memory.services.proactive import ProactiveSurfacingService
 from harbor_ledger_memory.services.query import QueryService
+from harbor_ledger_memory.services.retrieval import HybridRetrievalService
 from harbor_ledger_memory.services.scan import ScanService, visible_scan_paths
 from harbor_ledger_memory.services.status import (
     CatalogStatusService,
@@ -129,7 +131,11 @@ def build_mcp_server(
             "Use consolidate to propose duplicate merges, supersessions, "
             "and cluster summaries into the approve queue. "
             "Retain query's trace_id using feedback to submit selected "
-            "admitted paths as relevant or irrelevant."
+            "admitted paths as relevant or irrelevant. "
+            "Call surface_proactive with trigger session_start when a "
+            "session begins to see vault changes since your last activity, "
+            "or with trigger mark_retrigger and a query to find notes "
+            "adjacent to your pinned marks."
         ),
     )
 
@@ -656,6 +662,69 @@ def build_mcp_server(
             service = ConsolidationService(boundary, session, mutations)
             report = service.run(policy=policy)
             return json.dumps(report.to_dict())
+        finally:
+            session.close()
+            engine.dispose()
+
+    @mcp.tool()
+    def surface_proactive(  # pyright: ignore[reportUnusedFunction]
+        trigger: str, query: str | None = None
+    ) -> str:
+        """Surface memory worth remembering, deterministically and capped.
+
+        Args:
+            trigger: "session_start" for vault changes since this scope was
+                last active, or "mark_retrigger" for notes adjacent to the
+                scope's pinned marks (requires ``query``).
+            query: Retrieval query for the mark_retrigger trigger.
+
+        Returns:
+            JSON with the trigger and up to 5 items, each carrying path,
+            trigger_kind, and evidence. Quiet by construction: an empty
+            item list means nothing changed, there are no pins, or the
+            per-scope cooldown suppresses repeat surfacing.
+        """
+        if trigger not in {"session_start", "mark_retrigger"}:
+            raise ToolError(
+                f"unknown trigger '{trigger}': expected 'session_start' "
+                "or 'mark_retrigger'"
+            )
+        policy = _policy()
+        scope = _scope()
+        boundary = VaultBoundary(settings)
+
+        def can_read(path: str) -> bool:
+            return boundary.is_admitted(path) and policy.can_read(path)
+
+        engine, session = _open_session()
+        try:
+            service = ProactiveSurfacingService(
+                session,
+                can_read=can_read,
+                activity=activity_service,
+                marks=MemoryMarkService(session),
+                retrieval=HybridRetrievalService(
+                    session,
+                    settings=settings.retrieval,
+                    memory_settings=settings.memory,
+                    path_filter=can_read,
+                ),
+            )
+            items = service.surface(scope, trigger=trigger, query=query)
+            return json.dumps(
+                {
+                    "trigger": trigger,
+                    "items": [
+                        {
+                            "path": item.path,
+                            "trigger_kind": item.trigger_kind,
+                            "evidence": item.evidence,
+                        }
+                        for item in items
+                    ],
+                },
+                indent=2,
+            )
         finally:
             session.close()
             engine.dispose()
