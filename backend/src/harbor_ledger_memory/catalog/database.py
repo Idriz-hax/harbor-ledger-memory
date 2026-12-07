@@ -6,9 +6,9 @@ import json
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, cast
+from typing import Any, Literal, cast
 
-from sqlalchemy import Engine, create_engine, delete, event, select, text
+from sqlalchemy import Engine, create_engine, delete, event, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -18,9 +18,11 @@ from harbor_ledger_memory.catalog.models import (
     Diagnostic,
     Link,
     Note,
+    NoteVersion,
     ScanRun,
 )
 from harbor_ledger_memory.domain.models import ParsedNote, Wikilink
+from harbor_ledger_memory.vault.temporal import version_valid_from
 
 CatalogSession = sessionmaker[Session](class_=Session, expire_on_commit=False)
 
@@ -182,6 +184,54 @@ def persist_parsed_note(
     return note
 
 
+def archive_note_version(
+    session: Session,
+    note: Note,
+    *,
+    successor_valid_from: str | None,
+    reason: Literal["replaced", "deleted"],
+    archived_at: str,
+) -> NoteVersion:
+    """Archive one note version before it is superseded or deleted.
+
+    The archive row has no foreign key to ``notes`` and survives
+    ``clear_catalog`` and full rebuilds.  Bi-temporal bookkeeping:
+    valid time derives from the version's frontmatter; transaction time
+    records when HLM asserted and superseded it.  Version numbers are
+    per-path ``MAX(version) + 1``; the live note is implicitly the latest.
+    """
+
+    path = _path_string(note.path)
+    latest = session.scalar(
+        select(func.max(NoteVersion.version)).where(NoteVersion.path == path)
+    )
+    version = NoteVersion(
+        path=path,
+        version=(latest or 0) + 1,
+        title=note.title,
+        note_type=note.type,
+        status=note.status,
+        summary=note.summary,
+        frontmatter_json=note.frontmatter_json,
+        created=note.created,
+        updated=note.updated,
+        content=note.content,
+        content_hash=note.content_hash,
+        file_size=note.file_size,
+        scan_timestamp=note.scan_timestamp,
+        valid_from=version_valid_from(note.created, note.updated)
+        or note.scan_timestamp
+        or archived_at,
+        valid_until=successor_valid_from or archived_at,
+        transaction_from=note.scan_timestamp or archived_at,
+        transaction_until=archived_at,
+        superseded_reason=reason,
+        archived_at=archived_at,
+    )
+    session.add(version)
+    return version
+
+
 def search_fts(session: Session, query: str, limit: int = 20) -> list[Note]:
     """Return notes whose indexed text matches a SQLite FTS5 expression."""
 
@@ -317,6 +367,7 @@ def _optional_string(value: Any) -> str | None:
 
 __all__ = [
     "CatalogSession",
+    "archive_note_version",
     "create_database",
     "resolve_database_url",
     "enable_sqlite_foreign_keys",

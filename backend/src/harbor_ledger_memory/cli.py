@@ -51,6 +51,7 @@ from harbor_ledger_memory.services.status import (
     CatalogStatusService,
     canonical_status_payload,
 )
+from harbor_ledger_memory.services.temporal import NoteHistoryService
 from harbor_ledger_memory.services.tokens import (
     InvalidTokenRequestError,
     TokenService,
@@ -1055,6 +1056,11 @@ def query(
     include_excluded: bool = typer.Option(
         False, "--include-excluded", help="Include excluded activated nodes."
     ),
+    include_superseded: bool = typer.Option(
+        False,
+        "--include-superseded",
+        help="Also seed from archived versions of deleted notes.",
+    ),
     output_format: Literal["text", "json"] = typer.Option(
         "json", "--format", help="Output format (json or text)."
     ),
@@ -1073,6 +1079,7 @@ def query(
             query=query_text,
             active_project=project,
             include_excluded=include_excluded,
+            include_superseded=include_superseded,
             scope_kind="cli",
             scope_id="local",
         )
@@ -1124,6 +1131,7 @@ def _query_payload(result: Any, include_excluded: bool) -> dict[str, Any]:
                 "estimated_tokens": mem.estimated_tokens,
                 "citation_source": mem.citation_source,
                 "matched_terms": list(mem.matched_terms),
+                "superseded": mem.superseded,
             }
             for mem in result.selected_memories
         ],
@@ -1142,6 +1150,73 @@ def _query_payload(result: Any, include_excluded: bool) -> dict[str, Any]:
             for node in result.excluded_nodes
         ]
     return payload
+
+
+@app.command()
+def history(
+    path: str = typer.Argument(..., help="Vault-relative note path."),
+    as_of: str | None = typer.Option(
+        None,
+        "--as-of",
+        help="Return only the version believed at this instant.",
+    ),
+    since: str | None = typer.Option(
+        None,
+        "--since",
+        help="Return only versions superseded at/after this instant.",
+    ),
+    output_format: Literal["text", "json"] = typer.Option(
+        "json", "--format", help="Output format (json or text)."
+    ),
+) -> None:
+    """Show the bi-temporal version chain for one note path."""
+    settings = _load_settings()
+    with _catalog(settings) as session:
+        service = NoteHistoryService(
+            session, path_filter=VaultBoundary(settings).is_admitted
+        )
+        if as_of is not None:
+            view = service.believed_as_of(path, as_of)
+            views = (view,) if view is not None else ()
+        elif since is not None:
+            views = tuple(v for v in service.changed_since(since) if v.path == path)
+        else:
+            views = service.history(path)
+
+    if output_format == "json":
+        _emit(
+            {
+                "path": path,
+                "entries": [
+                    {
+                        "version": view.version,
+                        "title": view.title,
+                        "superseded_reason": view.superseded_reason,
+                        "valid_from": view.valid_from,
+                        "valid_until": view.valid_until,
+                        "transaction_from": view.transaction_from,
+                        "transaction_until": view.transaction_until,
+                        "content": view.content,
+                        "content_hash": view.content_hash,
+                    }
+                    for view in views
+                ],
+            },
+            True,
+        )
+        return
+
+    if not views:
+        typer.echo("  (no version history)")
+        return
+    typer.echo(f"path: {path}")
+    for view in views:
+        state = view.superseded_reason or "current"
+        typer.echo(f"  v{view.version} [{state}] valid={view.valid_from}")
+        excerpt = view.content[:120]
+        suffix = "..." if len(view.content) > 120 else ""
+        typer.echo(f"     {excerpt}{suffix}")
+        typer.echo("")
 
 
 @app.command()

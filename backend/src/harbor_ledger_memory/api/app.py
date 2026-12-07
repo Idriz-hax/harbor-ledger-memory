@@ -93,6 +93,7 @@ from harbor_ledger_memory.services.status import (
     token_status_payload,
     vault_is_read_only,
 )
+from harbor_ledger_memory.services.temporal import NoteHistoryService
 from harbor_ledger_memory.services.tokens import (
     DuplicateTokenNameError,
     InvalidTokenRequestError,
@@ -153,6 +154,27 @@ class NoteContentBatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     paths: list[str] = Field(min_length=1, max_length=10)
+
+
+class NoteHistoryEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int
+    title: str
+    superseded_reason: str | None
+    valid_from: str | None
+    valid_until: str | None
+    transaction_from: str | None
+    transaction_until: str | None
+    content: str
+    content_hash: str
+
+
+class NoteHistoryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    entries: list[NoteHistoryEntry]
 
 
 class _HSTSMiddleware:
@@ -1244,6 +1266,114 @@ def create_app(
             ) from None
         return NoteContentResponse(
             path=identity.as_posix(), content=content, revision=snapshot.sha256
+        )
+
+    @application.get(
+        "/api/v1/notes/history", response_model=NoteHistoryResponse
+    )
+    def note_history(  # pyright: ignore[reportUnusedFunction]
+        response: Response,
+        path: str = Query(...),
+        as_of: str | None = Query(None),
+        since: str | None = Query(None),
+        auth: AuthContext = Depends(authenticated),
+    ) -> NoteHistoryResponse:
+        """Return the bi-temporal version chain for one note path.
+
+        ``as_of`` narrows the chain to the single version believed at that
+        instant; ``since`` narrows it to versions superseded at/after that
+        instant.  The file itself need not exist: a deleted note survives
+        in the version archive.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        boundary = VaultBoundary(settings)
+        if re.search(r"%[0-9a-fA-F]{2}", path):
+            raise HTTPException(
+                status_code=422,
+                detail="invalid note path",
+                headers={"Cache-Control": "no-store"},
+            )
+        try:
+            identity = boundary.validate_identity(path)
+        except (VaultPathError, ValueError):
+            raise HTTPException(
+                status_code=422,
+                detail="invalid note path",
+                headers={"Cache-Control": "no-store"},
+            ) from None
+        if identity.suffix.lower() != ".md":
+            raise HTTPException(
+                status_code=422,
+                detail="invalid note path",
+                headers={"Cache-Control": "no-store"},
+            )
+        if not boundary.is_admitted(identity) or not auth.policy.can_read(
+            identity.as_posix()
+        ):
+            raise HTTPException(
+                status_code=404,
+                detail="note unavailable",
+                headers={"Cache-Control": "no-store"},
+            )
+        engine = create_database(settings.database_url)
+        session = CatalogSession(bind=engine)
+        try:
+            history = NoteHistoryService(
+                session,
+                path_filter=lambda candidate: (
+                    boundary.is_admitted(candidate)
+                    and auth.policy.can_read(candidate)
+                ),
+            )
+            if as_of is not None:
+                try:
+                    view = history.believed_as_of(identity.as_posix(), as_of)
+                except ValueError:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="invalid instant",
+                        headers={"Cache-Control": "no-store"},
+                    ) from None
+                views = (view,) if view is not None else ()
+            elif since is not None:
+                try:
+                    views = history.changed_since(since)
+                except ValueError:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="invalid instant",
+                        headers={"Cache-Control": "no-store"},
+                    ) from None
+                views = tuple(
+                    view for view in views if view.path == identity.as_posix()
+                )
+            else:
+                views = history.history(identity.as_posix())
+        finally:
+            session.close()
+            engine.dispose()
+        if not views:
+            raise HTTPException(
+                status_code=404,
+                detail="note unavailable",
+                headers={"Cache-Control": "no-store"},
+            )
+        return NoteHistoryResponse(
+            path=identity.as_posix(),
+            entries=[
+                NoteHistoryEntry(
+                    version=view.version,
+                    title=view.title,
+                    superseded_reason=view.superseded_reason,
+                    valid_from=view.valid_from,
+                    valid_until=view.valid_until,
+                    transaction_from=view.transaction_from,
+                    transaction_until=view.transaction_until,
+                    content=view.content,
+                    content_hash=view.content_hash,
+                )
+                for view in views
+            ],
         )
 
     @application.post("/api/v1/notes/content/batch")

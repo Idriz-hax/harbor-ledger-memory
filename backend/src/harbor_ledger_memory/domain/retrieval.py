@@ -16,6 +16,7 @@ class QueryRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2_000)
     active_project: str | None = None
     include_excluded: bool = False
+    include_superseded: bool = False
     scope_kind: str | None = None
     scope_id: str | None = None
 
@@ -81,6 +82,7 @@ class ContextMemory(BaseModel):
         "content_start"
     )
     matched_terms: tuple[str, ...] = ()
+    superseded: bool = False
 
 
 class ShortTermEvidence(BaseModel):

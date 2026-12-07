@@ -136,18 +136,22 @@ def build_mcp_server(
     def query(  # pyright: ignore[reportUnusedFunction]
         text: str,
         active_project: str | None = None,
+        include_superseded: bool = False,
     ) -> str:
         """Retrieve relevant vault context for a natural-language query.
 
         Args:
             text: The question or topic to retrieve context for.
             active_project: Optional project path used to bias retrieval.
+            include_superseded: When true, also seed from the latest
+                archived version of notes that no longer exist (deleted
+                notes); selected memories then carry ``superseded: true``.
 
         Returns:
             JSON with the selected memories (path, title, excerpt, retrieval and
-            activation scores, reasons), excluded nodes, and the total estimated
-            token count for the selection. Selected memories are limited to
-            paths this token can read.
+            activation scores, reasons, superseded flag), excluded nodes, and
+            the total estimated token count for the selection. Selected
+            memories are limited to paths this token can read.
         """
         policy = _policy()
         scope = _scope()
@@ -171,6 +175,7 @@ def build_mcp_server(
                 QueryRequest(
                     query=text,
                     active_project=active_project,
+                    include_superseded=include_superseded,
                     scope_kind=scope.scope_kind,
                     scope_id=scope.scope_id,
                 )

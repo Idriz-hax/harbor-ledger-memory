@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from harbor_ledger_memory.catalog.database import (
     CatalogSession,
+    archive_note_version,
     clear_catalog,
     persist_parsed_note,
 )
@@ -43,6 +44,7 @@ from harbor_ledger_memory.services.live_traversal import (
 )
 from harbor_ledger_memory.vault.boundary import AdmittedFileSnapshot, VaultBoundary
 from harbor_ledger_memory.vault.parser import parse_note_bytes
+from harbor_ledger_memory.vault.temporal import version_valid_from
 
 logger = logging.getLogger(__name__)
 
@@ -350,6 +352,42 @@ class ScanService:
         deleted_paths = tuple(
             sorted(path for path in previous_hashes if path not in vault_hashes)
         )
+        # Supersede-not-delete: archive the previous version of every changed
+        # or deleted note before the catalog is cleared.  Deterministic
+        # bi-temporal bookkeeping — no LLM at write time.
+        archived_at = _timestamp()
+        successor_by_path = {
+            identity: parsed for identity, parsed, *_ in parsed_files
+        }
+        for path in changed_paths:
+            previous = previous_notes.get(path)
+            if previous is None:
+                continue
+            successor = successor_by_path.get(path)
+            archive_note_version(
+                session,
+                previous,
+                successor_valid_from=(
+                    version_valid_from(
+                        successor.frontmatter.created,
+                        successor.frontmatter.updated,
+                    )
+                    if successor is not None
+                    else None
+                ),
+                reason="replaced",
+                archived_at=archived_at,
+            )
+        for path in deleted_paths:
+            previous = previous_notes.get(path)
+            if previous is not None:
+                archive_note_version(
+                    session,
+                    previous,
+                    successor_valid_from=None,
+                    reason="deleted",
+                    archived_at=archived_at,
+                )
         # Snapshot the projection topology before the catalog is cleared so
         # the structural delta (links/containment) can be computed explicitly
         # after the new catalog is committed.
@@ -638,6 +676,20 @@ class ScanService:
                 session.add(scan)
                 session.flush()
                 for snapshot, parsed, path in parsed_rows:
+                    previous = session.scalar(select(Note).where(Note.path == path))
+                    if previous is not None:
+                        # Supersede-not-delete: archive the old row before
+                        # persist_parsed_note mutates it in place.
+                        archive_note_version(
+                            session,
+                            previous,
+                            successor_valid_from=version_valid_from(
+                                parsed.frontmatter.created,
+                                parsed.frontmatter.updated,
+                            ),
+                            reason="replaced",
+                            archived_at=now,
+                        )
                     session.query(Diagnostic).filter(Diagnostic.path == path).delete(
                         synchronize_session=False
                     )

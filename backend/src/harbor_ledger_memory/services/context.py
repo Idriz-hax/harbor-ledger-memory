@@ -12,7 +12,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from harbor_ledger_memory.catalog.database import CatalogSession
-from harbor_ledger_memory.catalog.models import Note
+from harbor_ledger_memory.catalog.models import Note, NoteVersion
 from harbor_ledger_memory.domain.retrieval import (
     ActivatedNode,
     ContextMemory,
@@ -127,6 +127,34 @@ class ContextBuilder:
             note.path: note for note in self._session.scalars(notes_stmt)
         }
 
+        # Superseded-aware context: a candidate path that survives only in
+        # the version archive (its note was deleted) gets the latest archived
+        # version injected as a pseudo-note, so it can still be selected and
+        # flagged.  Live paths are never replaced.
+        superseded_paths: set[str] = set()
+        missing_paths = [path for path in all_paths if path not in note_map]
+        if missing_paths:
+            latest: dict[str, NoteVersion] = {}
+            for version_row in (
+                self._session.execute(
+                    select(NoteVersion).where(NoteVersion.path.in_(missing_paths))
+                )
+                .scalars()
+                .all()
+            ):
+                best = latest.get(version_row.path)
+                if best is None or version_row.version > best.version:
+                    latest[version_row.path] = version_row
+            for archived_path, version_row in latest.items():
+                note_map[archived_path] = Note(
+                    path=archived_path,
+                    title=version_row.title,
+                    summary=version_row.summary,
+                    frontmatter_json=version_row.frontmatter_json,
+                    content=version_row.content,
+                )
+                superseded_paths.add(archived_path)
+
         # Score and rank candidates. The relevance gate only counts
         # content-word overlap; fall back to all tokens if the query is
         # purely stopwords so it degrades to the old behaviour, not nothing.
@@ -141,7 +169,7 @@ class ContextBuilder:
 
         # Create excerpts within budget
         return self._select_with_budget(
-            candidates, note_map, query_tokens, token_budget
+            candidates, note_map, query_tokens, token_budget, superseded_paths
         )
 
     def _score_candidates(
@@ -289,11 +317,13 @@ class ContextBuilder:
         note_map: dict[str, Note],
         query_tokens: set[str],
         token_budget: int,
+        superseded_paths: set[str] | None = None,
     ) -> tuple[ContextMemory, ...]:
         """Select candidates within the token budget.
 
         Returns at least one candidate if it individually fits the budget.
         """
+        superseded = superseded_paths or set()
         selected: list[ContextMemory] = []
         total_tokens = 0
         first_fit = False
@@ -328,6 +358,7 @@ class ContextBuilder:
                     estimated_tokens=tokens,
                     citation_source=citation_source,
                     matched_terms=matched_terms,
+                    superseded=candidate.path in superseded,
                 )
             )
             total_tokens += tokens

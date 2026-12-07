@@ -113,6 +113,7 @@ class QueryService:
             request.query,
             active_project=active_project,
             recent_paths=pin_boosts,
+            include_superseded=request.include_superseded,
         )
         hit_paths: tuple[str, ...] = ()
 

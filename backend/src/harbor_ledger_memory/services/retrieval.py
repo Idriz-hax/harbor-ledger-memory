@@ -13,7 +13,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from harbor_ledger_memory.catalog.database import CatalogSession
-from harbor_ledger_memory.catalog.models import Note, NoteEmbedding
+from harbor_ledger_memory.catalog.models import Note, NoteEmbedding, NoteVersion
 from harbor_ledger_memory.config import MemorySettings
 from harbor_ledger_memory.domain.retrieval import QuerySettings, SeedCandidate
 from harbor_ledger_memory.services.embeddings import (
@@ -175,6 +175,8 @@ class HybridRetrievalService:
         query: str,
         active_project: str | None = None,
         recent_paths: dict[str, float] | None = None,
+        *,
+        include_superseded: bool = False,
     ) -> tuple[SeedCandidate, ...]:
         """Return ranked seed candidates for a query string.
 
@@ -305,6 +307,49 @@ class HybridRetrievalService:
                 except Exception:
                     embedding_map = {}
 
+        # --- Superseded-aware seeds (opt-in) ---
+        # Paths whose note is gone but whose content survives only in the
+        # version archive.  The latest archived version becomes a pseudo-
+        # note so downstream scoring, activation, and budget selection are
+        # identical to live candidates.  Live paths never resurface here.
+        archived_notes: dict[str, Note] = {}
+        if include_superseded:
+            archived_only = (
+                self._session.execute(
+                    select(NoteVersion.path)
+                    .where(NoteVersion.path.notin_(select(Note.path)))
+                    .distinct()
+                )
+                .scalars()
+                .all()
+            )
+            archived_only_paths = [
+                str(path) for path in archived_only if self._admitted(str(path))
+            ]
+            if archived_only_paths:
+                latest: dict[str, NoteVersion] = {}
+                for version_row in (
+                    self._session.execute(
+                        select(NoteVersion).where(
+                            NoteVersion.path.in_(archived_only_paths)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                ):
+                    best = latest.get(version_row.path)
+                    if best is None or version_row.version > best.version:
+                        latest[version_row.path] = version_row
+                for archived_path, version_row in latest.items():
+                    candidate_paths.add(archived_path)
+                    archived_notes[archived_path] = Note(
+                        path=archived_path,
+                        title=version_row.title,
+                        summary=version_row.summary,
+                        frontmatter_json=version_row.frontmatter_json,
+                        content=version_row.content,
+                    )
+
         if not candidate_paths:
             return ()
 
@@ -314,6 +359,7 @@ class HybridRetrievalService:
             for note in self._session.scalars(notes_stmt)
             if self._admitted(note.path)
         }
+        candidate_notes.update(archived_notes)
 
         # --- Phase 4: Score each candidate ---
         # Metadata matches are weighted by term salience: generic words like
@@ -324,6 +370,18 @@ class HybridRetrievalService:
         for path, note in candidate_notes.items():
             score = 0.0
             reasons: list[str] = []
+
+            if path in archived_notes:
+                # Archived content is absent from note_fts, so the live FTS
+                # path cannot see it; score deterministic content overlap
+                # instead and always label the candidate as superseded.
+                matched_content = _tokens_for_string(note.content or "") & token_set
+                coverage = len(matched_content) / len(token_set) if token_set else 0.0
+                score = _FTS_CONTRIB * coverage
+                reasons.append("Superseded version")
+                if score > 0:
+                    candidates.append((path, score, reasons))
+                continue
 
             # FTS contribution
             if path in norm_fts_map:

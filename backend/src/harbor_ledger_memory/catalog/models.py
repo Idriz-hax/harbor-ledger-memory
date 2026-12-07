@@ -82,6 +82,43 @@ class Note(Base):
     )
 
 
+class NoteVersion(Base):
+    """An archived version of a note, superseded or deleted.
+
+    Deliberately has no foreign key to ``notes``: the archive must survive
+    ``clear_catalog`` (which empties ``notes``) and full rebuilds.  Bi-temporal
+    bookkeeping — valid time (when the content was believed true) and
+    transaction time (when HLM asserted and superseded it).
+    """
+
+    __tablename__ = "note_versions"
+    __table_args__ = (
+        Index("ix_note_versions_path_version", "path", "version", unique=True),
+        Index("ix_note_versions_transaction_until", "transaction_until"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    path: Mapped[str] = mapped_column(PosixPathType(), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    note_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    frontmatter_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    updated: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    content_hash: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    file_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    scan_timestamp: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    valid_from: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    valid_until: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    transaction_from: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    transaction_until: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    superseded_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    archived_at: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+
+
 class Link(Base):
     """One outgoing link identity retained by the catalog."""
 
@@ -533,6 +570,7 @@ __all__ = [
     "MemoryWriteProposal",
     "Note",
     "NoteEmbedding",
+    "NoteVersion",
     "PosixPathType",
     "QueryTrace",
     "ScanRun",
