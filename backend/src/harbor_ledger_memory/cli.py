@@ -39,6 +39,7 @@ from harbor_ledger_memory.domain.retrieval import QueryRequest
 from harbor_ledger_memory.graph.builder import GraphBuilder
 from harbor_ledger_memory.migrate import upgrade_to_head
 from harbor_ledger_memory.services.activity import ActivityService
+from harbor_ledger_memory.services.consolidation import ConsolidationService
 from harbor_ledger_memory.services.doctor import run_doctor
 from harbor_ledger_memory.services.memory_marks import (
     MemoryMarkScope,
@@ -57,6 +58,7 @@ from harbor_ledger_memory.services.tokens import (
     TokenService,
 )
 from harbor_ledger_memory.services.validation import ValidationService
+from harbor_ledger_memory.services.vault_mutations import VaultMutationService
 from harbor_ledger_memory.setup import SetupError
 from harbor_ledger_memory.setup import setup as run_setup
 from harbor_ledger_memory.vault.boundary import VaultBoundary, VaultPathError
@@ -699,6 +701,29 @@ def scan(
     typer.echo(f"ambiguous links: {result.ambiguous_links}")
     for path in result.indexed_paths:
         typer.echo(path)
+
+
+@app.command()
+def consolidate(
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Run the deterministic consolidation pass into the proposal queue."""
+    settings = _load_settings()
+    engine = create_database(settings.database_url)
+    session = CatalogSession(bind=engine)
+    try:
+        boundary = VaultBoundary(settings)
+        mutations = VaultMutationService(session, boundary, ActivityService(session))
+        report = ConsolidationService(boundary, session, mutations).run()
+    finally:
+        session.close()
+        engine.dispose()
+    payload = report.to_dict()
+    if json_output:
+        _emit(payload, True)
+        return
+    for key, value in payload.items():
+        typer.echo(f"{key}: {value}")
 
 
 @app.command()

@@ -308,6 +308,9 @@ class Settings(BaseSettings):
     agent_private_enabled: bool = Field(
         default=False, validation_alias="HLM_AGENT_PRIVATE_ENABLED"
     )
+    consolidation_enabled: bool = Field(
+        default=True, validation_alias="HLM_CONSOLIDATION_ENABLED"
+    )
 
     @field_validator("index_root", mode="before")
     @classmethod

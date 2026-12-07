@@ -76,6 +76,7 @@ from harbor_ledger_memory.services.activity import (
     ActivityMessage,
     ActivityService,
 )
+from harbor_ledger_memory.services.consolidation import ConsolidationService
 from harbor_ledger_memory.services.graph_projection import (
     GraphHandleError,
     GraphProjectionService,
@@ -854,12 +855,48 @@ def create_app(
                         if stop_scan.is_set():
                             break
                         worker = ScanService.from_settings(settings)
+                        scan_ok = False
                         try:
                             worker.full_scan(force_full_hash=True)
+                            scan_ok = True
                         except Exception:
                             logger.exception("Scheduled consistency scan failed")
                         finally:
                             worker.close()
+                        if scan_ok and settings.consolidation_enabled:
+                            # Defensive: consolidation must never crash the
+                            # scheduled task or the lifespan.
+                            try:
+                                engine = create_database(settings.database_url)
+                                session = CatalogSession(bind=engine)
+                                try:
+                                    boundary = VaultBoundary(settings)
+                                    mutations = VaultMutationService.from_settings(
+                                        session,
+                                        settings,
+                                        activity_service=activity_service,
+                                        live_traversal=live_traversal,
+                                    )
+                                    report = ConsolidationService(
+                                        boundary, session, mutations
+                                    ).run()
+                                    logger.info(
+                                        "Scheduled consolidation complete: "
+                                        "duplicates=%d supersessions=%d "
+                                        "clusters=%d denied=%d skipped=%d "
+                                        "proposals=%d",
+                                        report.duplicates,
+                                        report.supersessions,
+                                        report.clusters,
+                                        report.denied,
+                                        report.skipped,
+                                        report.proposals,
+                                    )
+                                finally:
+                                    session.close()
+                                    engine.dispose()
+                            except Exception:
+                                logger.exception("Scheduled consolidation failed")
 
                 consistency_task = asyncio.create_task(consistency_scans())
                 await asyncio.to_thread(scan_ready.wait)

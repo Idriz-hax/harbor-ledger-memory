@@ -29,6 +29,7 @@ from harbor_ledger_memory.domain.retrieval import QueryRequest
 from harbor_ledger_memory.graph.builder import GraphBuilder
 from harbor_ledger_memory.services.access import AccessPolicy
 from harbor_ledger_memory.services.activity import ActivityService
+from harbor_ledger_memory.services.consolidation import ConsolidationService
 from harbor_ledger_memory.services.live_traversal import LiveTraversalPublisher
 from harbor_ledger_memory.services.memory_marks import MemoryMarkService, token_scope
 from harbor_ledger_memory.services.query import QueryService
@@ -125,6 +126,8 @@ def build_mcp_server(
             "results, no automatic expansion). For raw-text work beside "
             "semantic search, use vault_grep to regex-search live note "
             "content and vault_list to enumerate readable note paths. "
+            "Use consolidate to propose duplicate merges, supersessions, "
+            "and cluster summaries into the approve queue. "
             "Retain query's trace_id using feedback to submit selected "
             "admitted paths as relevant or irrelevant."
         ),
@@ -626,6 +629,36 @@ def build_mcp_server(
             indent=2,
             default=str,
         )
+
+    @mcp.tool()
+    def consolidate() -> str:  # pyright: ignore[reportUnusedFunction]
+        """Run the deterministic consolidation pass into the approve queue.
+
+        Proposes duplicate merges, supersessions of stale claims, and
+        cluster summaries as reviewable write proposals; nothing reaches
+        the vault unless approved (or the folder policy is auto-write).
+
+        Returns:
+            JSON with counts of proposed duplicates, supersessions, and
+            cluster summaries, plus denials, skips, and the total
+            proposals.
+        """
+        policy = _policy()
+        engine, session = _open_session()
+        try:
+            boundary = VaultBoundary(settings)
+            mutations = VaultMutationService.from_settings(
+                session,
+                settings,
+                activity_service=activity_service,
+                live_traversal=live_traversal,
+            )
+            service = ConsolidationService(boundary, session, mutations)
+            report = service.run(policy=policy)
+            return json.dumps(report.to_dict())
+        finally:
+            session.close()
+            engine.dispose()
 
     def _mutation_call(
         operation: str,
