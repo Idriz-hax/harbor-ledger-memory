@@ -565,7 +565,11 @@ def test_app_lifespan_runs_scheduled_forced_scan(
             await original_sleep(3600)
 
     monkeypatch.setattr(app_module.asyncio, "sleep", sleep_once_then_wait)
-    with TestClient(create_app(make_settings(vault_path=tmp_path))):
+    settings = make_settings(
+        vault_path=tmp_path,
+        database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
+    )
+    with TestClient(create_app(settings)):
         assert scanned.wait(5)
         assert FakeWatcher.constructed.wait(5)
     assert any(call.get("force_full_hash") is True for call in calls)
@@ -591,7 +595,12 @@ def test_app_startup_waits_for_initial_scan_and_watcher(
         app_module.ScanService, "from_settings", lambda _: BlockingScanner()
     )
     monkeypatch.setattr(app_module, "VaultWatchService", BlockingWatcher)
-    app = create_app(make_settings(vault_path=tmp_path))
+    app = create_app(
+        make_settings(
+            vault_path=tmp_path,
+            database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
+        )
+    )
     outcomes: list[object] = []
 
     def enter_client() -> None:
@@ -618,7 +627,10 @@ def test_app_startup_waits_for_initial_scan_and_watcher(
 def test_embedding_reconciliation_repeats_after_wakeup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    settings = make_settings(vault_path=tmp_path)
+    settings = make_settings(
+        vault_path=tmp_path,
+        database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
+    )
     initial_scanned = threading.Event()
     reconcile_calls: queue.Queue[int] = queue.Queue()
     scanner = FakeScanner()
