@@ -159,7 +159,7 @@ describe('Graph', () => {
     render(<ToastProvider><Graph events={[]} /></ToastProvider>)
     await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('A.md'))
     const user = userEvent.setup()
-    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage unavailable') })
+    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('storage unavailable') })
     await user.click(screen.getByRole('button', { name: /save chart/i }))
     expect(await screen.findByText('Chart layout could not be saved')).toBeInTheDocument()
     expect(screen.getByText('Map layout saved on this device.')).toBeInTheDocument()
@@ -171,7 +171,7 @@ describe('Graph', () => {
     expect(cytoscapeMock.classesFor('A.md')).toContain('pinned')
     await user.click(screen.getByRole('button', { name: 'Close notification' }))
 
-    const removeItem = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('storage unavailable') })
+    const removeItem = vi.spyOn(localStorage, 'removeItem').mockImplementation(() => { throw new Error('storage unavailable') })
     await user.click(screen.getByRole('button', { name: /reset chart/i }))
     expect(await screen.findByText('Chart layout reset for this session, but saved layout could not be cleared')).toBeInTheDocument()
     await waitFor(() => expect(cytoscapeMock.classesFor('A.md')).not.toContain('pinned'))

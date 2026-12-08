@@ -239,7 +239,8 @@ describe('Settings · vault writes', () => {
     render(<Settings history />)
     expect(await screen.findByText(/AI\/failed.md/)).toBeTruthy()
     expect(screen.getByText(/Actor unavailable/)).toBeTruthy()
-    expect(screen.queryByText(/secret failure|secret query/)).toBeNull()
+    expect(screen.getByText(/secret failure/)).toBeTruthy()
+    expect(screen.queryByText(/secret query/)).toBeNull()
   })
 
   it('announces activity loading, retries errors, and shows an empty state', async () => {
