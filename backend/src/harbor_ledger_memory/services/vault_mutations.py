@@ -6,6 +6,7 @@ import difflib
 import hashlib
 import inspect
 import json
+import logging
 import posixpath
 import re
 from collections.abc import Callable, Mapping
@@ -15,7 +16,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from harbor_ledger_memory.catalog.models import MemoryWriteProposal, Note
@@ -34,6 +35,8 @@ from harbor_ledger_memory.vault.boundary import (
     VaultPathError,
     WriteResult,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def proposal_diff(path: str, base: str, proposed: str) -> str:
@@ -128,6 +131,30 @@ STATUS_APPLIED = "applied"
 STATUS_REJECTED = "rejected"
 STATUS_FAILED = "failed"
 STATUS_RECONCILIATION_REQUIRED = "reconciliation_required"
+STATUS_SUPERSEDED = "superseded"
+STATUS_ABANDONED = "abandoned"
+
+# Reasons used by restart reconciliation (recover_interrupted_applies).
+_SUPERSEDED_REASON = (
+    "superseded: target holds different content written after or around "
+    "the proposal; the newer vault state was kept"
+)
+_ABANDONED_COLLISION_REASON = (
+    "abandoned: redundant create — the target no longer exists and the "
+    "write that created it was cleaned up"
+)
+_ABANDONED_LANDED_REASON = (
+    "abandoned: the write landed and was indexed, then the target was "
+    "removed from the vault; not resurrected"
+)
+_AMBIGUOUS_UPDATE_REASON = (
+    "needs review: target is missing and the interrupted write cannot be "
+    "confirmed to have landed or been superseded"
+)
+_AMBIGUOUS_MOVE_REASON = (
+    "needs review: move was interrupted or partially applied; reconcile "
+    "the vault manually"
+)
 
 
 class VaultWriteDenied(Exception):
@@ -506,23 +533,284 @@ class VaultMutationService:
             )
 
     def recover_interrupted_applies(self) -> int:
-        """Resolve durable ``applying`` proposals left by a crashed process.
+        """Resolve proposals a restart left unresolved against live vault state.
 
-        Recovery records uncertainty only: it deliberately does not inspect or
-        modify vault files, since disk state cannot establish whether an apply
-        completed before the interruption.
+        In scope: ``applying`` proposals (the process died mid-apply),
+        ``reconciliation_required`` proposals (uncertain outcomes), and
+        ``failed`` create collisions (``already exists`` — a redundant
+        create whose target's later state decides).  Each is resolved from
+        actual vault state by content-hash comparison:
+
+        - target holds the proposed content -> ``applied``, audited
+          ``vault.mutation.reconciled``; never rewritten;
+        - update target unchanged since the proposal -> the write never
+          landed; re-apply it idempotently, then ``applied``;
+        - target holds different/newer content -> ``superseded``, audited
+          ``vault.mutation.superseded``; the newer state is never clobbered;
+        - create target missing and the write clearly never landed ->
+          re-apply idempotently, then ``applied``;
+        - create target gone after landing (indexed, then removed), or a
+          redundant collision create whose target is gone -> ``abandoned``;
+        - genuinely ambiguous (partial writes, uncertain rollback, moved or
+          deleted sources) -> stays ``reconciliation_required`` (needs
+          review) with an actionable reason; the only case that audits
+          ``vault.mutation.failed``.
+
+        Folder access is not re-vetted: every proposal in scope was approved
+        under the rules of its time, and the global folder rules are a draft
+        template that never enforces.  Audit events are emitted only when a
+        resolution changes state, so re-running is silent and idempotent.
         """
-        interrupted = self._session.scalars(
+        in_scope = self._session.scalars(
             select(MemoryWriteProposal).where(
-                MemoryWriteProposal.status == STATUS_APPLYING
+                or_(
+                    MemoryWriteProposal.status.in_(
+                        (STATUS_APPLYING, STATUS_RECONCILIATION_REQUIRED)
+                    ),
+                    and_(
+                        MemoryWriteProposal.status == STATUS_FAILED,
+                        MemoryWriteProposal.failure_reason.like("%already exists%"),
+                    ),
+                )
             )
         ).all()
-        for proposal in interrupted:
-            self._persist_reconciliation(
-                proposal,
-                "reconciliation-required: process was interrupted during apply",
+        resolved = 0
+        for proposal in in_scope:
+            try:
+                if self._reconcile_one(proposal):
+                    resolved += 1
+            except Exception:
+                # One unresolvable proposal must not strand the rest; its
+                # resolution is retried on the next restart.
+                logger.exception(
+                    "reconciliation failed for proposal %s", proposal.id
+                )
+                self._session.rollback()
+        return resolved
+
+    def _reconcile_one(self, proposal: MemoryWriteProposal) -> bool:
+        """Resolve one out-of-band proposal from live vault state.
+
+        Returns ``True`` when the resolution changed the proposal's state
+        (and therefore audited it), ``False`` when nothing changed.
+        """
+        identity = PurePosixPath(proposal.path)
+        affected = self._merge_affected_paths(
+            self.affected_paths(identity), self._stored_paths(proposal)
+        )
+        if proposal.operation == "mkdir":
+            return self._reconcile_mkdir(proposal, affected)
+        if proposal.operation == "move":
+            # Partial moves are reported honestly by _apply_relocation; a
+            # restart cannot establish how far the relocation got.
+            return self._keep_needs_review(
+                proposal, _AMBIGUOUS_MOVE_REASON, affected
             )
-        return len(interrupted)
+        if proposal.operation == "delete":
+            return self._reconcile_delete(proposal, affected)
+
+        content_bytes = proposal.content.encode("utf-8")
+        try:
+            snapshot = self.boundary.read_file(identity)
+        except VaultPathError:
+            snapshot = None
+
+        if snapshot is not None:
+            if snapshot.content == content_bytes:
+                self._resolve_reconciled(
+                    proposal, "content-matches", content_bytes, affected
+                )
+                return True
+            if (
+                proposal.operation == "update"
+                and proposal.expected_source_hash is not None
+                and hashlib.sha256(snapshot.content).hexdigest()
+                == proposal.expected_source_hash
+            ):
+                # The target is untouched since the proposal: the write
+                # never landed.  Re-apply it against the pinned version.
+                return self._reapply_update(proposal, content_bytes, affected)
+            self._resolve_superseded(proposal, _SUPERSEDED_REASON, affected)
+            return True
+
+        if proposal.operation == "create":
+            if proposal.status == STATUS_FAILED:
+                # Collision failure: the redundant create's target is gone.
+                self._resolve_abandoned(
+                    proposal, _ABANDONED_COLLISION_REASON, affected
+                )
+                return True
+            if self._catalog_has_note(identity):
+                # It landed and was indexed; something removed it afterwards.
+                self._resolve_abandoned(
+                    proposal, _ABANDONED_LANDED_REASON, affected
+                )
+                return True
+            # Missing with no trace of ever landing: re-apply idempotently.
+            return self._reapply_create(proposal, content_bytes, affected)
+
+        # Update with the target missing: genuinely ambiguous.
+        return self._keep_needs_review(
+            proposal, _AMBIGUOUS_UPDATE_REASON, affected
+        )
+
+    def _reconcile_mkdir(
+        self,
+        proposal: MemoryWriteProposal,
+        affected: tuple[PurePosixPath, ...],
+    ) -> bool:
+        """Re-apply an interrupted directory creation (idempotent)."""
+        identity = PurePosixPath(proposal.path)
+        try:
+            result = self.boundary.atomic_mkdir(identity)
+        except VaultPathError as exc:
+            return self._keep_needs_review(
+                proposal, f"needs review: directory re-apply failed: {exc}", affected
+            )
+        if not result.durable:
+            return self._keep_needs_review(
+                proposal,
+                "needs review: directory creation durability is uncertain for "
+                f"{identity.as_posix()}",
+                affected,
+            )
+        proposal.created_paths = [path.as_posix() for path in result.created_paths]
+        self._scan_after_write()
+        created = bool(result.created_paths)
+        self._resolve_reconciled(
+            proposal,
+            "re-applied" if created else "goal-state-exists",
+            None,
+            affected,
+            touched=created,
+        )
+        return True
+
+    def _reapply_create(
+        self,
+        proposal: MemoryWriteProposal,
+        content_bytes: bytes,
+        affected: tuple[PurePosixPath, ...],
+    ) -> bool:
+        """Re-apply an interrupted create whose target clearly never landed."""
+        identity = PurePosixPath(proposal.path)
+        try:
+            result = self.boundary.atomic_create(identity, content_bytes)
+        except VaultPathError as exc:
+            return self._keep_needs_review(
+                proposal, f"needs review: re-apply of create failed: {exc}", affected
+            )
+        if not result.durable:
+            return self._keep_needs_review(
+                proposal,
+                "needs review: re-applied create durability is uncertain for "
+                f"{identity.as_posix()}",
+                affected,
+            )
+        self._scan_after_write()
+        self._resolve_reconciled(
+            proposal, "re-applied", content_bytes, affected, touched=True
+        )
+        return True
+
+    def _reapply_update(
+        self,
+        proposal: MemoryWriteProposal,
+        content_bytes: bytes,
+        affected: tuple[PurePosixPath, ...],
+    ) -> bool:
+        """Re-apply an interrupted update whose target is still untouched."""
+        identity = PurePosixPath(proposal.path)
+        try:
+            snapshot = self.boundary.read_file(identity)
+            assert snapshot.version is not None
+            result = self.boundary.atomic_replace(
+                identity, content_bytes, expected=snapshot.version
+            )
+        except (VaultPathError, AssertionError) as exc:
+            return self._keep_needs_review(
+                proposal, f"needs review: re-apply of update failed: {exc}", affected
+            )
+        if not result.durable:
+            return self._keep_needs_review(
+                proposal,
+                "needs review: re-applied update durability is uncertain for "
+                f"{identity.as_posix()}",
+                affected,
+            )
+        self._scan_after_write()
+        self._resolve_reconciled(
+            proposal, "re-applied", content_bytes, affected, touched=True
+        )
+        return True
+
+    def _reconcile_delete(
+        self,
+        proposal: MemoryWriteProposal,
+        affected: tuple[PurePosixPath, ...],
+    ) -> bool:
+        """Resolve an interrupted delete against the pinned target hash."""
+        identity = PurePosixPath(proposal.path)
+        try:
+            snapshot = self.boundary.read_file(identity)
+        except VaultPathError:
+            # The goal state (absence) holds, by this write or another.
+            self._resolve_reconciled(
+                proposal, "goal-state-holds", None, affected
+            )
+            return True
+        manifest = proposal.proposal_data or {}
+        expected_hash = manifest.get("hash")
+        if isinstance(expected_hash, str) and (
+            hashlib.sha256(snapshot.content).hexdigest() == expected_hash
+        ):
+            try:
+                assert snapshot.version is not None
+                result = self.boundary.remove_if_version(
+                    identity, expected=snapshot.version
+                )
+            except (VaultPathError, AssertionError) as exc:
+                return self._keep_needs_review(
+                    proposal, f"needs review: delete re-apply failed: {exc}", affected
+                )
+            if not result.durable:
+                return self._keep_needs_review(
+                    proposal,
+                    "needs review: delete re-apply durability is uncertain for "
+                    f"{identity.as_posix()}",
+                    affected,
+                )
+            self._scan_after_write()
+            self._resolve_reconciled(
+                proposal, "re-applied", None, affected, touched=True
+            )
+            return True
+        self._resolve_superseded(
+            proposal,
+            "superseded: target changed since the delete was proposed: "
+            f"{identity.as_posix()}",
+            affected,
+        )
+        return True
+
+    def _catalog_has_note(self, identity: PurePosixPath) -> bool:
+        """True when the catalog still indexes a note at ``identity``."""
+        return (
+            self._session.scalar(
+                select(Note).where(Note.path == identity.as_posix())
+            )
+            is not None
+        )
+
+    def _scan_after_write(self) -> None:
+        """Rescan through this service's activity fan-out (mirrors _apply)."""
+        ScanService(
+            self.boundary,
+            self._session,
+            embedding_model=None,
+            activity_service=self.activity_service,
+            live_traversal=self._live_traversal,
+        ).full_scan()
 
     def reject(self, proposal_id: int) -> MemoryWriteProposal:
         """Reject a pending proposal without writing to disk."""
@@ -1248,6 +1536,148 @@ class VaultMutationService:
             },
         )
         self._publish_traversal(proposal.path)
+
+    def _proposal_event_payload(
+        self,
+        proposal: MemoryWriteProposal,
+        extra: Mapping[str, object],
+        affected: tuple[PurePosixPath, ...] | None = None,
+    ) -> dict[str, object]:
+        """Build the audit payload shape shared by resolution events."""
+        payload: dict[str, object] = {
+            "proposal_id": proposal.id,
+            "path": proposal.path,
+            "operation": proposal.operation,
+        }
+        payload.update(extra)
+        payload["affected_paths"] = [
+            p.as_posix() for p in (affected or self._stored_paths(proposal))
+        ]
+        payload["created_paths"] = proposal.created_paths
+        payload["graph_refs"] = graph_refs([proposal.path])
+        return payload
+
+    def _resolve_reconciled(
+        self,
+        proposal: MemoryWriteProposal,
+        resolution: str,
+        content_bytes: bytes | None,
+        affected: tuple[PurePosixPath, ...] | None = None,
+        *,
+        touched: bool = False,
+    ) -> None:
+        """Record a reconciled write whose goal state the vault proves.
+
+        The proposal becomes ``applied`` and the audit event is
+        ``vault.mutation.reconciled`` carrying the resolution basis, so the
+        trail never calls a reconciled write a failure.
+        """
+        proposal.status = STATUS_APPLIED
+        proposal.applied_content_hash = (
+            hashlib.sha256(content_bytes).hexdigest()
+            if content_bytes is not None
+            else None
+        )
+        proposal.resolved_at = _now()
+        self._commit_and_audit(
+            "vault.mutation.reconciled",
+            self._proposal_event_payload(
+                proposal,
+                {
+                    "status": STATUS_APPLIED,
+                    "resolution": resolution,
+                    "applied_content_hash": proposal.applied_content_hash,
+                },
+                affected,
+            ),
+        )
+        if touched:
+            self._publish_traversal(proposal.path)
+
+    def _resolve_superseded(
+        self,
+        proposal: MemoryWriteProposal,
+        reason: str,
+        affected: tuple[PurePosixPath, ...] | None = None,
+    ) -> None:
+        """Resolve a proposal whose target now holds different content.
+
+        The newer vault state wins and is never clobbered; the proposal
+        reaches the terminal ``superseded`` state.
+        """
+        proposal.status = STATUS_SUPERSEDED
+        proposal.resolved_at = _now()
+        proposal.failure_reason = reason
+        self._commit_and_audit(
+            "vault.mutation.superseded",
+            self._proposal_event_payload(
+                proposal,
+                {
+                    "status": STATUS_SUPERSEDED,
+                    "failure_reason": reason,
+                },
+                affected,
+            ),
+        )
+
+    def _resolve_abandoned(
+        self,
+        proposal: MemoryWriteProposal,
+        reason: str,
+        affected: tuple[PurePosixPath, ...] | None = None,
+    ) -> None:
+        """Resolve a redundant or removed target as terminal ``abandoned``.
+
+        The write is not resurrected: its goal state was either overtaken
+        (redundant collision) or undone after landing (target removed).
+        """
+        proposal.status = STATUS_ABANDONED
+        proposal.resolved_at = _now()
+        proposal.failure_reason = reason
+        self._commit_and_audit(
+            "vault.mutation.abandoned",
+            self._proposal_event_payload(
+                proposal,
+                {
+                    "status": STATUS_ABANDONED,
+                    "failure_reason": reason,
+                },
+                affected,
+            ),
+        )
+
+    def _keep_needs_review(
+        self,
+        proposal: MemoryWriteProposal,
+        reason: str,
+        affected: tuple[PurePosixPath, ...] | None = None,
+    ) -> bool:
+        """Keep (or move) a proposal into the needs-review state.
+
+        The only reconciliation outcome that audits ``vault.mutation.failed``.
+        Re-running with the same reason is silent.  Returns ``True`` when the
+        state changed and therefore audited.
+        """
+        if proposal.status == STATUS_RECONCILIATION_REQUIRED:
+            if proposal.failure_reason != reason:
+                proposal.failure_reason = reason
+                self._session.commit()
+            return False
+        proposal.status = STATUS_RECONCILIATION_REQUIRED
+        proposal.resolved_at = _now()
+        proposal.failure_reason = reason
+        self._commit_and_audit(
+            "vault.mutation.failed",
+            self._proposal_event_payload(
+                proposal,
+                {
+                    "status": STATUS_RECONCILIATION_REQUIRED,
+                    "failure_reason": reason,
+                },
+                affected,
+            ),
+        )
+        return True
 
 
 def _now() -> str:

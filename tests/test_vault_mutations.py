@@ -2270,3 +2270,381 @@ class TestFreshSessionAudit:
             assert (
                 applied[0].payload["applied_content_hash"] == row.applied_content_hash
             )
+
+
+# ---------------------------------------------------------------------------
+# Restart reconciliation: interrupted applies resolved against vault state
+# ---------------------------------------------------------------------------
+
+
+def _propose(
+    settings: Settings,
+    path: str,
+    content: str,
+) -> tuple[Any, Path, Any]:
+    """Request a proposal and simulate a process death right after it
+    entered ``applying``.  Returns (engine, vault, proposal_id)."""
+    engine = create_database(settings.database_url)
+    session = CatalogSession(bind=engine)
+    service = VaultMutationService.from_settings(session, settings)
+    proposal = service.request(path, content)
+    session.commit()
+    proposal.status = "applying"
+    proposal.applying_at = "2026-12-06T00:00:00+00:00"
+    session.commit()
+    pid = proposal.id
+    session.close()
+    return engine, settings.vault_path, pid
+
+
+def _recover(engine: Any, settings: Settings) -> tuple[int, Any]:
+    """Simulate the restarted service: fresh session, run recovery."""
+    session = CatalogSession(bind=engine)
+    service = VaultMutationService.from_settings(session, settings)
+    count = service.recover_interrupted_applies()
+    session.commit()
+    return count, session
+
+
+_PROPOSE_RULES = (
+    FolderRule(
+        path=PurePosixPath("AI/proposed"),
+        access=FolderAccess.PROPOSE_WRITE,
+    ),
+)
+
+
+class TestRestartReconciliation:
+    def test_interrupted_create_landed_reconciles_as_applied(
+        self, tmp_path: Path
+    ) -> None:
+        settings = _build_settings(tmp_path, folder_rules=_PROPOSE_RULES)
+        engine, vault, pid = _propose(
+            settings, "AI/proposed/landed.md", "# Landed"
+        )
+        # The write landed before the crash: disk holds the proposed bytes.
+        _write_note(vault, "AI", "proposed/landed.md", "# Landed")
+
+        count, session = _recover(engine, settings)
+        assert count == 1
+        row = session.get(MemoryWriteProposal, pid)
+        assert row is not None
+        assert row.status == "applied"
+        assert row.applied_content_hash == hashlib.sha256(b"# Landed").hexdigest()
+        from harbor_ledger_memory.services.activity import ActivityService
+
+        history = ActivityService(session).history()
+        reconciled = [
+            e for e in history if e.event_type == "vault.mutation.reconciled"
+        ]
+        assert len(reconciled) == 1
+        assert reconciled[0].payload["proposal_id"] == pid
+        assert reconciled[0].payload["resolution"] == "content-matches"
+        assert not [e for e in history if e.event_type == "vault.mutation.failed"]
+        session.close()
+
+    def test_interrupted_update_untouched_target_is_reapplied(
+        self, tmp_path: Path
+    ) -> None:
+        settings = _build_settings(tmp_path, folder_rules=_PROPOSE_RULES)
+        # The target exists at request time, so the proposal is an update.
+        _write_note(settings.vault_path, "AI", "proposed/stale.md", "# Original")
+        engine, vault, pid = _propose(
+            settings, "AI/proposed/stale.md", "# Proposed"
+        )
+        # The target still holds its pre-proposal content: the write never
+        # landed.  Recovery must re-apply it, not call it superseded.
+
+        count, session = _recover(engine, settings)
+        assert count == 1
+        row = session.get(MemoryWriteProposal, pid)
+        assert row is not None
+        assert row.status == "applied"
+        assert (
+            row.applied_content_hash == hashlib.sha256(b"# Proposed").hexdigest()
+        )
+        assert (vault / "AI" / "proposed" / "stale.md").read_text() == "# Proposed"
+        from harbor_ledger_memory.services.activity import ActivityService
+
+        history = ActivityService(session).history()
+        reconciled = [
+            e for e in history if e.event_type == "vault.mutation.reconciled"
+        ]
+        assert len(reconciled) == 1
+        assert reconciled[0].payload["resolution"] == "re-applied"
+        session.close()
+
+    def test_interrupted_create_never_landed_is_reapplied(
+        self, tmp_path: Path
+    ) -> None:
+        settings = _build_settings(tmp_path, folder_rules=_PROPOSE_RULES)
+        engine, vault, pid = _propose(
+            settings, "AI/proposed/ghost.md", "# Ghost"
+        )
+        # No file on disk and no catalog trace: the apply never landed.
+
+        count, session = _recover(engine, settings)
+        assert count == 1
+        row = session.get(MemoryWriteProposal, pid)
+        assert row is not None
+        assert row.status == "applied"
+        assert (vault / "AI" / "proposed" / "ghost.md").read_text() == "# Ghost"
+        from harbor_ledger_memory.catalog.models import Note
+
+        assert (
+            session.scalar(select(Note).where(Note.path == "AI/proposed/ghost.md"))
+            is not None
+        )
+        session.close()
+
+    def test_interrupted_create_removed_after_landing_is_abandoned(
+        self, tmp_path: Path
+    ) -> None:
+        settings = _build_settings(tmp_path, folder_rules=_PROPOSE_RULES)
+        engine, vault, pid = _propose(
+            settings, "AI/proposed/fleeting.md", "# Fleeting"
+        )
+        # It landed and was indexed, then something removed it.
+        abs_path = _write_note(vault, "AI", "proposed/fleeting.md", "# Fleeting")
+        index_session = CatalogSession(bind=engine)
+        VaultMutationService.from_settings(
+            index_session, settings
+        )._scan_after_write()
+        index_session.commit()
+        index_session.close()
+        abs_path.unlink()
+
+        count, session = _recover(engine, settings)
+        assert count == 1
+        row = session.get(MemoryWriteProposal, pid)
+        assert row is not None
+        assert row.status == "abandoned"
+        assert "removed from the vault" in (row.failure_reason or "")
+        from harbor_ledger_memory.services.activity import ActivityService
+
+        history = ActivityService(session).history()
+        abandoned = [
+            e for e in history if e.event_type == "vault.mutation.abandoned"
+        ]
+        assert len(abandoned) == 1
+        # Not resurrected.
+        assert not (vault / "AI" / "proposed" / "fleeting.md").exists()
+        session.close()
+
+    def test_sync_rewritten_target_is_superseded_not_clobbered(
+        self, tmp_path: Path
+    ) -> None:
+        settings = _build_settings(tmp_path, folder_rules=_PROPOSE_RULES)
+        engine, vault, pid = _propose(
+            settings, "AI/proposed/calendar.md", "# Proposed"
+        )
+        # An external sync rewrote the target after the proposal.
+        _write_note(vault, "AI", "proposed/calendar.md", "# Synced newer")
+
+        count, session = _recover(engine, settings)
+        assert count == 1
+        row = session.get(MemoryWriteProposal, pid)
+        assert row is not None
+        assert row.status == "superseded"
+        assert (vault / "AI" / "proposed" / "calendar.md").read_text() == (
+            "# Synced newer"
+        )
+        from harbor_ledger_memory.services.activity import ActivityService
+
+        history = ActivityService(session).history()
+        superseded = [
+            e for e in history if e.event_type == "vault.mutation.superseded"
+        ]
+        assert len(superseded) == 1
+        assert superseded[0].payload["proposal_id"] == pid
+        assert not [e for e in history if e.event_type == "vault.mutation.failed"]
+        session.close()
+
+    def test_ambiguous_interrupted_update_missing_target_needs_review(
+        self, tmp_path: Path
+    ) -> None:
+        settings = _build_settings(tmp_path, folder_rules=_PROPOSE_RULES)
+        # The target exists at request time, so the proposal is an update.
+        abs_path = _write_note(
+            settings.vault_path, "AI", "proposed/vanished.md", "# Original"
+        )
+        engine, vault, pid = _propose(
+            settings, "AI/proposed/vanished.md", "# Proposed"
+        )
+        # The target is gone and the write cannot be placed: ambiguous.
+        abs_path.unlink()
+
+        count, session = _recover(engine, settings)
+        assert count == 1
+        row = session.get(MemoryWriteProposal, pid)
+        assert row is not None
+        assert row.status == "reconciliation_required"
+        assert row.failure_reason is not None
+        assert row.failure_reason.startswith("needs review:")
+        from harbor_ledger_memory.services.activity import ActivityService
+
+        history = ActivityService(session).history()
+        failed = [e for e in history if e.event_type == "vault.mutation.failed"]
+        assert len(failed) == 1
+
+        # Re-running is silent: the state is already needs-review.
+        count2, session2 = _recover(engine, settings)
+        assert count2 == 0
+        history2 = ActivityService(session2).history()
+        assert len(
+            [e for e in history2 if e.event_type == "vault.mutation.failed"]
+        ) == 1
+        session.close()
+        session2.close()
+
+    def test_collision_failed_create_resolves_against_vault_state(
+        self, tmp_path: Path
+    ) -> None:
+        settings = _build_settings(tmp_path, folder_rules=_PROPOSE_RULES)
+        # Case A: the target exists with different content -> superseded.
+        engine_a, vault_a, pid_a = _propose(
+            settings, "AI/proposed/collide.md", "# Redundant"
+        )
+        session_a = CatalogSession(bind=engine_a)
+        row_a = session_a.get(MemoryWriteProposal, pid_a)
+        row_a.status = "failed"
+        row_a.failure_reason = (
+            "write failed: target AI/proposed/collide.md already exists; "
+            "use atomic_replace to overwrite"
+        )
+        session_a.commit()
+        _write_note(vault_a, "AI", "proposed/collide.md", "# Written elsewhere")
+        session_a.close()
+
+        count_a, session_a2 = _recover(engine_a, settings)
+        assert count_a == 1
+        row = session_a2.get(MemoryWriteProposal, pid_a)
+        assert row is not None
+        assert row.status == "superseded"
+        from harbor_ledger_memory.services.activity import ActivityService
+
+        history = ActivityService(session_a2).history()
+        assert len(
+            [e for e in history if e.event_type == "vault.mutation.superseded"]
+        ) == 1
+        session_a2.close()
+
+        # Case B: the target is gone -> abandoned (redundant create).
+        engine_b, _, pid_b = _propose(
+            settings, "AI/proposed/collide-gone.md", "# Redundant"
+        )
+        session_b = CatalogSession(bind=engine_b)
+        row_b = session_b.get(MemoryWriteProposal, pid_b)
+        row_b.status = "failed"
+        row_b.failure_reason = (
+            "write failed: target AI/proposed/collide-gone.md already "
+            "exists; use atomic_replace to overwrite"
+        )
+        session_b.commit()
+        session_b.close()
+
+        count_b, session_b2 = _recover(engine_b, settings)
+        assert count_b == 1
+        row = session_b2.get(MemoryWriteProposal, pid_b)
+        assert row is not None
+        assert row.status == "abandoned"
+        assert "redundant create" in (row.failure_reason or "")
+        session_b2.close()
+
+    def test_interrupted_delete_resolves_against_vault_state(
+        self, tmp_path: Path
+    ) -> None:
+        settings = _build_settings(tmp_path, folder_rules=_PROPOSE_RULES)
+        # Case A: the delete landed before the crash — the goal state holds.
+        engine = create_database(settings.database_url)
+        abs_a = _write_note(
+            settings.vault_path, "AI", "proposed/doomed.md", "# Doomed"
+        )
+        session = CatalogSession(bind=engine)
+        service = VaultMutationService.from_settings(session, settings)
+        proposal = service.request_delete("AI/proposed/doomed.md")
+        session.commit()
+        pid = proposal.id
+        proposal.status = "applying"
+        proposal.applying_at = "2026-12-06T00:00:00+00:00"
+        session.commit()
+        abs_a.unlink()
+        session.close()
+
+        count, session2 = _recover(engine, settings)
+        assert count == 1
+        row = session2.get(MemoryWriteProposal, pid)
+        assert row is not None
+        assert row.status == "applied"
+        from harbor_ledger_memory.services.activity import ActivityService
+
+        history = ActivityService(session2).history()
+        reconciled = [
+            e for e in history if e.event_type == "vault.mutation.reconciled"
+        ]
+        assert len(reconciled) == 1
+        assert reconciled[0].payload["resolution"] == "goal-state-holds"
+        session2.close()
+
+        # Case B: the file is still present with the pinned hash — the
+        # delete re-applies and the target is removed.
+        engine_b = create_database(settings.database_url)
+        abs_b = _write_note(
+            settings.vault_path, "AI", "proposed/doomed2.md", "# Doomed2"
+        )
+        session_b = CatalogSession(bind=engine_b)
+        service_b = VaultMutationService.from_settings(session_b, settings)
+        proposal_b = service_b.request_delete("AI/proposed/doomed2.md")
+        session_b.commit()
+        pid_b = proposal_b.id
+        proposal_b.status = "applying"
+        proposal_b.applying_at = "2026-12-06T00:00:00+00:00"
+        session_b.commit()
+        session_b.close()
+
+        count_b, session_b2 = _recover(engine_b, settings)
+        assert count_b == 1
+        row = session_b2.get(MemoryWriteProposal, pid_b)
+        assert row is not None
+        assert row.status == "applied"
+        assert not abs_b.exists()
+        session_b2.close()
+
+    def test_reconciliation_leaves_terminal_and_pending_proposals_alone(
+        self, tmp_path: Path
+    ) -> None:
+        settings = _build_settings(tmp_path, folder_rules=_PROPOSE_RULES)
+        engine = create_database(settings.database_url)
+        session = CatalogSession(bind=engine)
+        service = VaultMutationService.from_settings(session, settings)
+        pending = service.request("AI/proposed/pending.md", "# Pending")
+        session.commit()
+        pid_pending = pending.id
+        pid_applied = service.approve(
+            service.request("AI/proposed/done.md", "# Done").id
+        ).id
+        pid_rejected = service.reject(
+            service.request("AI/proposed/rejected.md", "# Rejected").id
+        ).id
+        session.commit()
+
+        count, session2 = _recover(engine, settings)
+        assert count == 0
+        assert session2.get(MemoryWriteProposal, pid_pending).status == "pending"
+        assert session2.get(MemoryWriteProposal, pid_applied).status == "applied"
+        assert session2.get(MemoryWriteProposal, pid_rejected).status == "rejected"
+        from harbor_ledger_memory.services.activity import ActivityService
+
+        history = ActivityService(session2).history()
+        assert not [
+            e
+            for e in history
+            if e.event_type
+            in (
+                "vault.mutation.reconciled",
+                "vault.mutation.superseded",
+                "vault.mutation.abandoned",
+            )
+        ]
+        session.close()
+        session2.close()

@@ -1244,7 +1244,7 @@ def _client_with_rules(
     return TestClient(application, headers={"Authorization": f"Bearer {plaintext}"})
 
 
-def test_startup_recovers_interrupted_apply_without_touching_target(
+def test_startup_reconciles_interrupted_apply_against_vault_state(
     tmp_path: Path,
 ) -> None:
     target = tmp_path / "interrupted.md"
@@ -1281,9 +1281,11 @@ def test_startup_recovers_interrupted_apply_without_touching_target(
         session = CatalogSession(bind=engine)
         recovered = session.get(MemoryWriteProposal, proposal_id)
         assert recovered is not None
-        assert recovered.status == "reconciliation_required"
+        # The target holds content the proposal never wrote and its pin
+        # cannot vouch for: the newer vault state wins, untouched.
+        assert recovered.status == "superseded"
         assert recovered.resolved_at is not None
-        assert "interrupted during apply" in (recovered.failure_reason or "")
+        assert (recovered.failure_reason or "").startswith("superseded:")
         assert recovered.applying_at == "2026-01-01T00:00:01+00:00"
         assert recovered.expected_source_hash == "old-hash"
         assert recovered.base_diff == "old diff"
@@ -1293,11 +1295,11 @@ def test_startup_recovers_interrupted_apply_without_touching_target(
 
         listed = client.get("/api/v1/writes").json()["proposals"]
         terminal = next(item for item in listed if item["id"] == proposal_id)
-        assert terminal["status"] == "reconciliation_required"
+        assert terminal["status"] == "superseded"
         assert terminal["resolved_at"] is not None
         events = app.state.activity_service.history()
         assert any(
-            event.event_type == "vault.mutation.failed"
+            event.event_type == "vault.mutation.superseded"
             and event.payload["proposal_id"] == proposal_id
             for event in events
         )
@@ -1310,7 +1312,7 @@ def test_startup_recovers_interrupted_apply_without_touching_target(
         events = restarted.state.activity_service.history()
         assert (
             sum(
-                event.event_type == "vault.mutation.failed"
+                event.event_type == "vault.mutation.superseded"
                 and event.payload["proposal_id"] == proposal_id
                 for event in events
             )

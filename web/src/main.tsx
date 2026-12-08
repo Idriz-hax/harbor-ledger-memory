@@ -413,9 +413,10 @@ const ACTIVITY_NODE_CLASS: Record<string, string> = {
   'vault.mutation.requested': 'proposal-active',
   config: 'proposal-active',
   'vault.mutation.applied': 'write-active',
+  'vault.mutation.reconciled': 'write-active',
 }
 /* Events that change the vault topology — refetch the graph snapshot. */
-const REFRESH_EVENT_TYPES = new Set(['scan', 'vault.mutation.applied'])
+const REFRESH_EVENT_TYPES = new Set(['scan', 'vault.mutation.applied', 'vault.mutation.reconciled'])
 const NODE_ACTIVITY_CLASSES = [...new Set(Object.values(ACTIVITY_NODE_CLASS))].join(' ')
 /* A compact, colour-blind-friendly family: folders differ clearly, while live
    activity keeps the brighter semantic colours (read/index/propose/write). */
@@ -699,7 +700,7 @@ export function Graph({ events, onRefresh }: { events: Activity[]; onRefresh?: (
           const folderClass = FOLDER_PALETTE.findIndex((_, index) => source.hasClass(`folder-${index}`))
           const target = core.getElementById(seg.target)
           const reverse = seg.traversal_direction === 'backward'
-          route.push({ edge: path, reverse, departure: source, arrival: target, transitClass: `transit-folder-${Math.max(0, folderClass)}`, className: `path-active flow-folder-${Math.max(0, folderClass)} flow-${item.event_type === 'vault.mutation.applied' ? 'write' : item.event_type === 'vault.mutation.requested' || item.event_type === 'config' ? 'proposal' : item.event_type}${reverse ? ' flow-reverse' : ''}` })
+          route.push({ edge: path, reverse, departure: source, arrival: target, transitClass: `transit-folder-${Math.max(0, folderClass)}`, className: `path-active flow-folder-${Math.max(0, folderClass)} flow-${item.event_type === 'vault.mutation.applied' || item.event_type === 'vault.mutation.reconciled' ? 'write' : item.event_type === 'vault.mutation.requested' || item.event_type === 'config' ? 'proposal' : item.event_type}${reverse ? ' flow-reverse' : ''}` })
         })
       }
     })
@@ -1734,7 +1735,7 @@ export function Settings({ approvals = false, history = false, onPendingCountCha
     return [...new Set(paths.filter((path: string) => path && path !== '.'))]
   }, [fallbackFolders, settings?.folders])
   const pending = (writes ?? []).filter(w => w.status === 'pending')
-  const auditLabels: Record<string, string> = { token_created: 'Token created', token_updated: 'Token updated', token_revoked: 'Token revoked', 'vault.mutation.requested': 'Write requested', 'vault.mutation.applied': 'Write applied', 'vault.mutation.rejected': 'Write rejected', 'vault.mutation.failed': 'Write failed' }
+  const auditLabels: Record<string, string> = { token_created: 'Token created', token_updated: 'Token updated', token_revoked: 'Token revoked', 'vault.mutation.requested': 'Write requested', 'vault.mutation.applied': 'Write applied', 'vault.mutation.rejected': 'Write rejected', 'vault.mutation.failed': 'Write failed', 'vault.mutation.reconciled': 'Write reconciled', 'vault.mutation.superseded': 'Write superseded', 'vault.mutation.abandoned': 'Write abandoned' }
   const audit = (activity ?? []).filter(e => Object.prototype.hasOwnProperty.call(auditLabels, e.event_type)).sort ( (a, b) => b.created_at.localeCompare(a.created_at))
 
   if (history && !approvals) return <section className="activity-history-screen" aria-label="Activity history">
