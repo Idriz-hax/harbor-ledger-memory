@@ -84,7 +84,7 @@ def test_activity_endpoints_emit_history_for_scan_query_and_config(
         config = client.put("/api/v1/settings", json={"index_root": "AI"})
         assert config.status_code == 200
 
-        history = client.get("/api/v1/activity/history")
+        history = client.get("/api/v1/activity")
         assert history.status_code == 200
         events = history.json()["events"]
         assert {event["event_type"] for event in events} >= {

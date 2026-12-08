@@ -31,12 +31,12 @@ def test_rest_query_activity_and_trace_replay_are_scope_owned(tmp_path: Path) ->
     with TestClient(app, headers={"Authorization": f"Bearer {first}"}) as client:
         query = client.post("/api/v1/queries", json={"query": "nothing"})
         trace_id = query.json()["trace_id"]
-        own = client.get("/api/v1/activity/history").json()["events"]
+        own = client.get("/api/v1/activity").json()["events"]
         assert any(event["payload"].get("trace_id") == trace_id for event in own)
     with TestClient(app, headers={"Authorization": f"Bearer {second}"}) as client:
         assert not any(
             event["event_type"] == "query"
-            for event in client.get("/api/v1/activity/history").json()["events"]
+            for event in client.get("/api/v1/activity").json()["events"]
         )
         assert client.get(f"/api/v1/traces/{trace_id}").status_code == 404
 
@@ -70,7 +70,7 @@ def test_legacy_unscoped_query_activity_is_hidden_from_scoped_callers(
     with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as client:
         assert not any(
             event["event_type"] == "query"
-            for event in client.get("/api/v1/activity/history").json()["events"]
+            for event in client.get("/api/v1/activity").json()["events"]
         )
         assert client.get("/api/v1/traces/legacy").status_code == 404
 

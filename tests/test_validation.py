@@ -119,3 +119,48 @@ def test_validation_reports_duplicate_normalized_paths(tmp_path: Path) -> None:
     finally:
         session.close()
         engine.dispose()
+
+
+def test_validation_reports_catalog_rows_with_missing_vault_files(
+    tmp_path: Path,
+) -> None:
+    """A catalog row whose vault file is gone is an error-level finding.
+
+    The filesystem-consistency check compares catalog rows against vault
+    files: a note that exists in the catalog but has no file on disk is
+    unconditionally wrong, and nothing else notices.  The check is
+    opt-in — callers that pass a vault root (doctor, CLI validate) get
+    it; bare ValidationService callers are unaffected.
+    """
+    engine = create_database(f"sqlite:///{tmp_path / 'catalog.db'}")
+    session = CatalogSession(bind=engine)
+    try:
+        session.add_all(
+            [
+                Note(path="AI/Present.md", title="Present", content="one"),
+                Note(path="AI/Gone.md", title="Gone", content="two"),
+            ]
+        )
+        session.commit()
+        (tmp_path / "AI").mkdir()
+        (tmp_path / "AI" / "Present.md").write_text("one", encoding="utf-8")
+
+        # Without a vault root the check stays inert (legacy callers).
+        report = ValidationService(session).run()
+        assert "note.file.missing" not in {
+            finding.code for finding in report.findings
+        }
+
+        # With a vault root, the missing file is an error finding.
+        report = ValidationService(session, vault_root=tmp_path).run()
+        finding = next(
+            finding
+            for finding in report.findings
+            if finding.code == "note.file.missing"
+        )
+        assert finding.path == "AI/Gone.md"
+        assert finding.severity == "error"
+        assert finding.evidence["vault_root"] == str(tmp_path)
+    finally:
+        session.close()
+        engine.dispose()

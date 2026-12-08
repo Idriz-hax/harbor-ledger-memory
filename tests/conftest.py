@@ -52,10 +52,49 @@ def resolve_uv() -> str:
 
 
 @pytest.fixture(autouse=True)
-def isolate_hlm_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Prevent developer-specific HLM configuration from leaking into tests."""
+def isolate_hlm_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Prevent developer-specific HLM configuration from leaking into tests.
+
+    Structural database hermeticity: any database URL that resolves into
+    the live config root is redirected into the test's ``tmp_path``.
+    Modules bind ``resolve_database_url`` at import time, so every
+    importing module's symbol is patched; function-local imports (e.g.
+    ``api/app.py``) pick the patched symbol up at call time.  Tests that
+    pass an explicit ``tmp_path`` database URL, or that patch ``HOME`` to
+    a synthetic config root, resolve outside the live root and are left
+    untouched.
+    """
     monkeypatch.delenv("HLM_VAULT_PATH", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    from harbor_ledger_memory import catalog as catalog_package
+    from harbor_ledger_memory import migrate as migrate_module
+    from harbor_ledger_memory.catalog import database as database_module
+    from harbor_ledger_memory.catalog import migrate as catalog_migrate_module
+
+    original = database_module.resolve_database_url
+    live_root = _LIVE_CONFIG_ROOT.resolve()
+
+    def isolated(url: str, *, base_dir: Path | None = None) -> str:
+        resolved = original(url, base_dir=base_dir) if base_dir else original(url)
+        database = make_url(resolved).database
+        if database is None or database == ":memory:":
+            return resolved
+        path = Path(database).expanduser()
+        if path.is_absolute() and path.is_relative_to(live_root):
+            return f"sqlite:///{tmp_path / 'isolated-memory.db'}"
+        return resolved
+
+    for module in (
+        database_module,
+        catalog_migrate_module,
+        migrate_module,
+        catalog_package,
+    ):
+        if hasattr(module, "resolve_database_url"):
+            monkeypatch.setattr(module, "resolve_database_url", isolated)
 
 
 @pytest.fixture

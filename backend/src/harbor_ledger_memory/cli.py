@@ -794,7 +794,9 @@ def validate(
     """Report validation findings without proposing or applying vault edits."""
     settings = _load_settings()
     with _catalog(settings) as session:
-        report = ValidationService(session).run()
+        report = ValidationService(
+            session, vault_root=settings.vault_path.expanduser()
+        ).run()
     if output_format == "json":
         _emit(
             {

@@ -261,3 +261,43 @@ def test_persistent_config_precedes_defaults_but_env_wins(
     loaded = Settings.load()
     assert loaded.index_root == PurePosixPath("Projects")
     assert loaded.memory.embedding_model == "env"
+
+
+def test_activity_retention_defaults_to_thirty_days(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit-retention window defaults to 30 days when unset."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HLM_VAULT_PATH", str(vault))
+    assert Settings.load().activity_retention_days == 30
+
+
+def test_activity_retention_env_alias_and_persistence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HLM_ACTIVITY_RETENTION_DAYS overrides; persistent config survives."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HLM_VAULT_PATH", str(vault))
+
+    monkeypatch.setenv("HLM_ACTIVITY_RETENTION_DAYS", "7")
+    assert Settings.load().activity_retention_days == 7
+
+    monkeypatch.delenv("HLM_ACTIVITY_RETENTION_DAYS")
+    update_persistent_config({"activity_retention_days": 14})
+    assert Settings.load().activity_retention_days == 14
+
+
+def test_activity_retention_rejects_non_positive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HLM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("HLM_ACTIVITY_RETENTION_DAYS", "0")
+    with pytest.raises(ValidationError):
+        Settings.load()

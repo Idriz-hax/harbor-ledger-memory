@@ -22,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sqlite3
 import sys
@@ -77,6 +78,30 @@ def snapshot_database(live_url: str, scratch: Path) -> Path:
     return snapshot
 
 
+def corpus_fingerprint(snapshot: Path) -> str:
+    """Stable identity of the benchmark corpus.
+
+    Note count plus a digest over sorted ``(path, content_hash)`` pairs.
+    Stored with the baseline so ``--compare-baseline`` can warn when the
+    corpus drifted between baseline save and comparison — the delta then
+    reflects corpus changes instead of being misread as a retrieval
+    regression.
+    """
+    connection = sqlite3.connect(f"file:{snapshot}?mode=ro", uri=True)
+    try:
+        rows = connection.execute(
+            "SELECT path, content_hash FROM notes ORDER BY path"
+        ).fetchall()
+    finally:
+        connection.close()
+    digest = hashlib.sha256(
+        "\n".join(
+            f"{path}\t{content_hash}" for path, content_hash in rows
+        ).encode("utf-8")
+    ).hexdigest()[:16]
+    return f"{len(rows)}:{digest}"
+
+
 def build_retrieve(snapshot: Path, settings: Settings) -> tuple[Any, int]:
     """Open the snapshot and return (retrieve_fn, note_count)."""
     engine = create_database(f"sqlite:///{snapshot}")
@@ -122,9 +147,10 @@ def worst_cases(report: DatasetReport, cutoff: int, limit: int = 12) -> list[str
     return out
 
 
-def save_baseline(report: DatasetReport, path: Path) -> None:
+def save_baseline(report: DatasetReport, path: Path, fingerprint: str) -> None:
     payload = {
         "timestamp": datetime.now(UTC).isoformat(),
+        "corpus_fingerprint": fingerprint,
         "num_cases": report.num_cases,
         "recall_at_k": {str(k): round(v, 4) for k, v in report.recall_at_k.items()},
         "mrr": round(report.mrr, 4),
@@ -133,22 +159,52 @@ def save_baseline(report: DatasetReport, path: Path) -> None:
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
-def compare_baseline(report: DatasetReport, path: Path) -> int:
-    """Print deltas vs a saved baseline; return an exit code (1 = regression)."""
+def compare_baseline(
+    report: DatasetReport, path: Path, fingerprint: str
+) -> int:
+    """Print deltas vs a saved baseline; return an exit code (1 = regression).
+
+    When the baseline records a corpus fingerprint that differs from the
+    current one, the corpus drifted between save and comparison: deltas
+    are reported as drift-suspect (exit code 0) instead of being called
+    regressions.  Baselines saved before fingerprinting cannot be
+    assessed and compare normally.
+    """
     if not path.exists():
         print(f"  no baseline at {path}; nothing to compare.", file=sys.stderr)
         return 0
     baseline: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     base_recall = {int(k): v for k, v in baseline.get("recall_at_k", {}).items()}
     base_mrr = baseline.get("mrr")
+    base_fingerprint = baseline.get("corpus_fingerprint")
+    drift = base_fingerprint is not None and base_fingerprint != fingerprint
     print(f"  vs baseline ({baseline.get('timestamp', '?')}):")
+    if base_fingerprint is None:
+        print(
+            "  note: baseline predates corpus fingerprinting;"
+            " drift cannot be assessed."
+        )
+    elif drift:
+        print(
+            f"  corpus drift: baseline fingerprint {base_fingerprint}"
+            f" != current {fingerprint}"
+        )
+        print(
+            "  deltas below are inconclusive — the corpus changed between"
+            " save and comparison."
+        )
     regressed = False
     for k in sorted(report.recall_at_k):
         if k not in base_recall:
             continue
         delta = report.recall_at_k[k] - base_recall[k]
-        mark = "✓" if delta >= -0.005 else "✗ REGRESSION"
-        if delta < -0.005:
+        if delta >= -0.005:
+            mark = "✓"
+        elif drift:
+            mark = "⚠ DRIFT-SUSPECT"
+        else:
+            mark = "✗ REGRESSION"
+        if delta < -0.005 and not drift:
             regressed = True
         cur = report.recall_at_k[k]
         print(
@@ -157,12 +213,21 @@ def compare_baseline(report: DatasetReport, path: Path) -> int:
         )
     if base_mrr is not None:
         delta = report.mrr - base_mrr
-        mark = "✓" if delta >= -0.005 else "✗ REGRESSION"
-        if delta < -0.005:
+        if delta >= -0.005:
+            mark = "✓"
+        elif drift:
+            mark = "⚠ DRIFT-SUSPECT"
+        else:
+            mark = "✗ REGRESSION"
+        if delta < -0.005 and not drift:
             regressed = True
         print(
             f"    MRR       {base_mrr:.3f} -> {report.mrr:.3f}  "
             f"({delta:+.3f}) {mark}"
+        )
+    if drift:
+        print(
+            "\n  review the deltas, then re-anchor with --save-baseline."
         )
     return 1 if regressed else 0
 
@@ -204,9 +269,10 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="hlm-bench-") as scratch_dir:
         snapshot = snapshot_database(settings.database_url, Path(scratch_dir))
+        fingerprint = corpus_fingerprint(snapshot)
         retrieve, note_count = build_retrieve(snapshot, settings)
         url = settings.database_url
-        print(f"  corpus:    snapshot of {url} ({note_count} notes)")
+        print(f"  corpus:    snapshot of {url} ({note_count} notes, fp {fingerprint})")
         print()
         start = time.monotonic()
         report = score_dataset(cases, retrieve, ks=ks)
@@ -220,10 +286,12 @@ def main() -> int:
 
     exit_code = 0
     if args.save_baseline:
-        save_baseline(report, Path(args.save_baseline).expanduser())
+        save_baseline(report, Path(args.save_baseline).expanduser(), fingerprint)
         print(f"\n  baseline saved -> {args.save_baseline}")
     if args.compare_baseline:
-        exit_code = compare_baseline(report, Path(args.compare_baseline).expanduser())
+        exit_code = compare_baseline(
+            report, Path(args.compare_baseline).expanduser(), fingerprint
+        )
     return exit_code
 
 

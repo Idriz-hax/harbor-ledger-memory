@@ -89,7 +89,8 @@ def test_api_exposes_write_capable_health_and_status(tmp_path: Path) -> None:
     assert health.status_code == 200
     assert health.json() == {
         "status": "ok",
-        "read_only": False,
+        "config_read_only": False,
+        "effective_read_only": False,
         "mcp": {"enabled": False, "active_tokens": 1},
     }
 
@@ -129,7 +130,8 @@ def test_health_and_status_report_read_only_when_no_rule_grants_writes(
     with _read_only_client(bare) as client:
         assert client.get("/health").json() == {
             "status": "ok",
-            "read_only": True,
+            "config_read_only": True,
+            "effective_read_only": True,
             "mcp": {"enabled": False, "active_tokens": 1},
         }
         assert client.get("/api/v1/status").json()["read_only"] is True
@@ -144,10 +146,55 @@ def test_health_and_status_report_read_only_when_no_rule_grants_writes(
     with _read_only_client(read_only) as client:
         assert client.get("/health").json() == {
             "status": "ok",
-            "read_only": True,
+            "config_read_only": True,
+            "effective_read_only": True,
             "mcp": {"enabled": False, "active_tokens": 1},
         }
         assert client.get("/api/v1/status").json()["read_only"] is True
+
+
+def test_health_reports_config_and_effective_read_only_separately(
+    tmp_path: Path,
+) -> None:
+    """The two /health levels answer different questions.
+
+    ``config_read_only`` is what the folder rules say;
+    ``effective_read_only`` is what active tokens can actually do.  A
+    read-only configuration with a writable token is config-True /
+    effective-False — and the reverse when only read-only tokens exist.
+    """
+    (tmp_path / "AI").mkdir()
+
+    # Read-only config, writable token: effective access exists.
+    settings = make_settings(
+        vault_path=tmp_path,
+        folder_rules=(FolderRule(path=PurePosixPath("AI"), access=FolderAccess.READ),),
+        database_url=f"sqlite:///{tmp_path / 'divergent.db'}",
+    )
+    app = create_app(settings)
+    token = app.state.token_service.create(
+        "writer",
+        rules=[FolderRule(path=PurePosixPath("AI"), access=FolderAccess.AUTO_WRITE)],
+    ).plaintext
+    with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as client:
+        payload = client.get("/health").json()
+    assert payload["config_read_only"] is True
+    assert payload["effective_read_only"] is False
+
+    # Writable config, read-only token: no effective write access.
+    writable = make_settings(
+        vault_path=tmp_path,
+        folder_rules=(
+            FolderRule(path=PurePosixPath("AI"), access=FolderAccess.AUTO_WRITE),
+        ),
+        database_url=f"sqlite:///{tmp_path / 'divergent2.db'}",
+    )
+    app = create_app(writable)
+    token = app.state.token_service.create("reader", rules=()).plaintext
+    with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as client:
+        payload = client.get("/health").json()
+    assert payload["config_read_only"] is False
+    assert payload["effective_read_only"] is True
 
 
 def test_status_exposes_the_calling_tokens_own_write_policy(tmp_path: Path) -> None:

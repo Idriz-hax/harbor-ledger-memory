@@ -112,7 +112,9 @@ def _catalog_checks(settings: Settings) -> tuple[DoctorCheck, DoctorCheck]:
         session = CatalogSession(bind=engine)
         try:
             status = CatalogStatusService(session).read()
-            validation = ValidationService(session).run()
+            validation = ValidationService(
+                session, vault_root=settings.vault_path.expanduser()
+            ).run()
             active_tokens = None
             if "api_tokens" in inspect(engine).get_table_names():
                 token_service = TokenService(engine)

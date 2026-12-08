@@ -6,7 +6,7 @@ import json
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 import networkx as nx
@@ -53,12 +53,17 @@ class ValidationService:
     """Check catalog consistency and routing conventions without vault writes."""
 
     def __init__(
-        self, session: Session | Engine, graph_builder: GraphBuilder | None = None
+        self,
+        session: Session | Engine,
+        graph_builder: GraphBuilder | None = None,
+        *,
+        vault_root: Path | None = None,
     ) -> None:
         self._session = (
             CatalogSession(bind=session) if isinstance(session, Engine) else session
         )
         self._graph_builder = graph_builder
+        self._vault_root = vault_root
 
     def run(self) -> ValidationReport:
         notes = list(self._session.scalars(select(Note).order_by(Note.path)).all())
@@ -76,7 +81,35 @@ class ValidationService:
         findings.extend(_orphan_findings(notes, graph))
         findings.extend(_duplicate_path_findings(notes))
         findings.extend(_short_term_findings(notes, links))
+        if self._vault_root is not None:
+            findings.extend(_missing_file_findings(notes, self._vault_root))
         return ValidationReport(tuple(sorted(findings, key=_finding_key)))
+
+
+def _missing_file_findings(
+    notes: list[Note], vault_root: Path
+) -> list[ValidationFinding]:
+    """Flag catalog rows whose vault file no longer exists.
+
+    A catalog row without a file is a ghost: search keeps returning it,
+    writes fail on apply, and nothing else notices.  The pre-repair ghost
+    note sat undetected for ~15 hours because no check compared the
+    catalog against the filesystem.  Error severity: the row is
+    unconditionally wrong, not merely suspicious.
+    """
+    findings: list[ValidationFinding] = []
+    for note in notes:
+        if not (vault_root / note.path).is_file():
+            findings.append(
+                ValidationFinding(
+                    code="note.file.missing",
+                    severity="error",
+                    path=note.path,
+                    message=f"catalog row has no vault file: {note.path}",
+                    evidence={"vault_root": str(vault_root)},
+                )
+            )
+    return findings
 
 
 def _link_findings(links: list[Link], notes: list[Note]) -> list[ValidationFinding]:

@@ -107,7 +107,12 @@ def test_memory_access_scope_and_acl_history_and_sse(tmp_path: Path) -> None:
         denied = AccessPolicy(
             [FolderRule(path=PurePosixPath("AI"), access=FolderAccess.NONE)], True
         )
-        assert _swept_sse_frame(denied, frame, ("token", "other")) is None
+        # Unreadable paths are redacted in place: the event survives with
+        # its identity; the hidden path does not.
+        swept = _swept_sse_frame(denied, frame, ("token", "other"))
+        assert swept is not None
+        assert "[[REDACTED]]" in swept
+        assert "AI/note.md" not in swept
     service.close()
 
 
@@ -219,8 +224,14 @@ def test_trace_replay_sweeps_unreadable_paths_and_edges(tmp_path: Path) -> None:
         assert swept_response.status_code == 404
 
 
-def test_activity_history_sweeps_unreadable_events(tmp_path: Path) -> None:
-    """Activity history hides events whose payload paths are unreadable."""
+def test_activity_history_redacts_unreadable_paths_in_place(tmp_path: Path) -> None:
+    """Activity history redacts unreadable paths instead of dropping events.
+
+    A scoped token should still learn that something happened ("a write
+    was reconciled [path hidden]") rather than receive silence: events
+    whose payload paths the token cannot read keep their identity, with
+    the unreadable paths replaced in place.
+    """
     app, db = _make_app(tmp_path)
     _seed_vault_files(tmp_path)
     admin, reader = _make_tokens(db)
@@ -236,19 +247,39 @@ def test_activity_history_sweeps_unreadable_events(tmp_path: Path) -> None:
         full = client.get("/api/v1/activity", headers=_headers(admin)).json()
         # Control: the trail references Secret paths (scan graph_refs, the
         # Secret proposal, the query's selections), so a reader that sees
-        # none of them is being swept, not served an empty vault.
+        # none of them is being redacted, not served an empty vault.
         assert any("Secret/" in json.dumps(event) for event in full["events"])
 
         swept = client.get("/api/v1/activity", headers=_headers(reader)).json()
         assert swept["events"], "readable events must survive the sweep"
         for event in swept["events"]:
             assert "Secret/" not in json.dumps(event)
-        # The readable write is still audited for the reader.
+        # The readable write is still audited for the reader with its path.
         assert any(
             event["event_type"] == "vault.mutation.requested"
             and event["payload"].get("path") == _VISIBLE_WRITE
             for event in swept["events"]
         )
+        # The hidden write's event is NOT dropped: it keeps its identity
+        # with the unreadable path redacted in place.
+        assert any(
+            event["event_type"] == "vault.mutation.requested"
+            and event["payload"].get("path") == "[[REDACTED]]"
+            for event in swept["events"]
+        ), "the hidden write's event must survive with its path redacted"
+        # Redaction replaced the dropped events, it did not remove them:
+        # every mutation the admin sees is audited for the reader too.
+        admin_mutations = [
+            event
+            for event in full["events"]
+            if event["event_type"].startswith("vault.mutation")
+        ]
+        reader_mutations = [
+            event
+            for event in swept["events"]
+            if event["event_type"].startswith("vault.mutation")
+        ]
+        assert len(reader_mutations) == len(admin_mutations)
 
 
 def test_activity_history_hides_token_created_details_from_readers(
@@ -431,6 +462,13 @@ def test_sse_stream_sweeps_unreadable_events(tmp_path: Path) -> None:
     assert any(
         payload.get("event_type") == "token_created"
         and payload.get("payload") == {"redacted": True}
+        for payload in payloads
+    )
+    # Unreadable paths are redacted in place: the hidden write's event
+    # arrives with its identity intact, not dropped for silence.
+    assert any(
+        payload.get("event_type") == "vault.mutation.requested"
+        and payload.get("payload", {}).get("path") == "[[REDACTED]]"
         for payload in payloads
     )
     for payload in payloads:

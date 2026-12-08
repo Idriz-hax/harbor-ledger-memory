@@ -293,6 +293,9 @@ class Settings(BaseSettings):
     min_scan_interval_seconds: float = Field(
         default=3.0, validation_alias="HLM_MIN_SCAN_INTERVAL_SECONDS"
     )
+    activity_retention_days: int = Field(
+        default=30, ge=1, validation_alias="HLM_ACTIVITY_RETENTION_DAYS"
+    )
 
     folder_rules: tuple[FolderRule, ...] = Field(
         default=(), validation_alias="HLM_FOLDER_RULES"
@@ -484,6 +487,7 @@ def config_payload(settings: Settings) -> dict[str, Any]:
         "daily_consistency_scan_hours": settings.memory.daily_consistency_scan_hours,
         "daily_consistency_scan_time": settings.memory.daily_consistency_scan_time,
         "effective_read_scope": settings.effective_read_scope,
+        "activity_retention_days": settings.activity_retention_days,
         "config_path": str(config_path()),
         "theme": settings.theme.model_dump(mode="json"),
     }
@@ -499,6 +503,7 @@ def _persistent_values(path: Path | None = None) -> dict[str, Any]:
         "database_url",
         "server_host",
         "server_port",
+        "activity_retention_days",
     ):
         if key in raw:
             values[key] = raw[key]
@@ -525,6 +530,7 @@ def _environment_values() -> dict[str, Any]:
         "DATABASE_URL": "database_url",
         "SERVER_HOST": "server_host",
         "SERVER_PORT": "server_port",
+        "HLM_ACTIVITY_RETENTION_DAYS": "activity_retention_days",
     }
     for environment_name, field_name in aliases.items():
         if environment_name in os.environ:
@@ -634,6 +640,7 @@ def _toml_document(values: dict[str, Any]) -> str:
         "database_url",
         "server_host",
         "server_port",
+        "activity_retention_days",
     ):
         if key in values and values[key] is not None:
             lines.append(f"{key} = {_toml_string(str(values[key]))}")

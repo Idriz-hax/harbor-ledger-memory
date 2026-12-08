@@ -92,6 +92,7 @@ from harbor_ledger_memory.services.scan import ScanService, visible_scan_paths
 from harbor_ledger_memory.services.status import (
     CatalogStatusService,
     token_status_payload,
+    tokens_write_somewhere,
     vault_is_read_only,
 )
 from harbor_ledger_memory.services.temporal import NoteHistoryService
@@ -296,12 +297,20 @@ class McpHealthResponse(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    """Stable response for process and routing health checks."""
+    """Stable response for process and routing health checks.
+
+    ``config_read_only`` reflects the configured folder rules — what the
+    vault policy says before any token is considered.
+    ``effective_read_only`` reflects what active tokens can actually do:
+    a read-only configuration with one writable token is config-True /
+    effective-False, and an empty token set is effective-True.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     status: Literal["ok"]
-    read_only: bool
+    config_read_only: bool
+    effective_read_only: bool
     mcp: McpHealthResponse
 
 
@@ -407,6 +416,7 @@ class SettingsResponse(BaseModel):
     daily_consistency_scan_hours: int
     daily_consistency_scan_time: str
     effective_read_scope: str
+    activity_retention_days: int
     config_path: str
     folders: list[str]
     theme: ThemeSettings
@@ -423,6 +433,7 @@ class SettingsUpdateRequest(BaseModel):
     embedding_model: str | None = None
     daily_consistency_scan_hours: int | None = None
     daily_consistency_scan_time: str | None = None
+    activity_retention_days: int | None = None
     theme: ThemeSettings | None = None
 
 
@@ -695,7 +706,9 @@ def create_app(
     configured in ``settings.database_url``. Vault files are not opened.
     """
 
-    activity_service = ActivityService(settings.database_url)
+    activity_service = ActivityService(
+        settings.database_url, retention_days=settings.activity_retention_days
+    )
     live_traversal = LiveTraversalPublisher()
     token_service = TokenService(settings.database_url)
     ui_session_service = ui_session_service or UiSessionService()
@@ -1211,7 +1224,8 @@ def create_app(
             raise HTTPException(status_code=401, detail="authentication required")
         return HealthResponse(
             status="ok",
-            read_only=vault_is_read_only(settings),
+            config_read_only=vault_is_read_only(settings),
+            effective_read_only=not tokens_write_somewhere(token_service.list()),
             mcp=McpHealthResponse(
                 enabled=settings.mcp.enabled,
                 active_tokens=token_service.count_active(),
@@ -2240,19 +2254,16 @@ def create_app(
         "/api/v1/activity",
         response_model=ActivityHistoryResponse,
     )
-    @application.get(
-        "/api/v1/activity/history",
-        response_model=ActivityHistoryResponse,
-    )
     def activity_history(  # pyright: ignore[reportUnusedFunction]
         limit: int = Query(100, ge=1, le=500),
         after_id: int | None = Query(None, ge=0),
         auth: AuthContext = Depends(authenticated),
     ) -> ActivityHistoryResponse:
-        """Return persisted activity events, retaining only the last 30 days.
+        """Return persisted activity events within the retention window.
 
-        Events whose path-bearing payload fields the token cannot read are
-        swept out.
+        Retention is ``activity_retention_days`` (30 by default). Events
+        whose path-bearing payload fields the token cannot read keep
+        their identity: the unreadable paths are redacted in place.
         """
         swept_events: list[ActivityEventResponse] = []
         scope = _auth_scope(auth)
@@ -2268,8 +2279,7 @@ def create_app(
             payload = _sweep_activity_payload(
                 auth.policy, event.event_type, event.payload
             )
-            if payload is not None:
-                swept_events.append(_activity_response(event, payload))
+            swept_events.append(_activity_response(event, payload))
         return ActivityHistoryResponse(events=swept_events)
 
     @application.get("/api/v1/activity/stream")
@@ -2858,35 +2868,79 @@ def _activity_response(
     return ActivityEventResponse.model_validate(envelope)
 
 
-def _activity_payload_readable(
-    policy: AccessPolicy, payload: Mapping[str, Any]
-) -> bool:
-    """True when every path-bearing payload field is readable by the token.
+_REDACTED_PATH = "[[REDACTED]]"
 
-    Events expose vault paths in the top-level ``path`` field, the
-    ``graph_refs`` and ``selected_paths`` lists, and the ``source``/``target``
-    endpoints of each ``graph_path`` edge segment. An event is hidden from
-    the caller when any of those paths is unreadable.
+
+def _redact_unreadable_paths(
+    policy: AccessPolicy, payload: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """Replace unreadable path fields in place with a redaction marker.
+
+    Returns the same object when every path is readable, so callers keep
+    an identity fast path.  Covers the top-level ``path`` field, every
+    path-list field emitted by audit events (``affected_paths``,
+    ``created_paths``, ``added_paths``, ``changed_paths``,
+    ``deleted_paths``, ``topology_paths``, ``graph_refs``,
+    ``selected_paths``, ``paths``), and the ``source``/``target``
+    endpoints of each ``graph_path`` edge segment.  Non-path string
+    lists (``changed_keys``) are deliberately left alone.
+
+    Redaction keeps the event's identity: a scoped token should still
+    learn that something happened ("a write was reconciled [path
+    hidden]") rather than receive silence.
     """
+    redacted: dict[str, Any] | None = None
+
+    def marked() -> dict[str, Any]:
+        nonlocal redacted
+        if redacted is None:
+            redacted = dict(payload)
+        return redacted
+
     path = payload.get("path")
     if isinstance(path, str) and not policy.can_read(path):
-        return False
-    for field in ("graph_refs", "selected_paths"):
+        marked()["path"] = _REDACTED_PATH
+    for field in (
+        "affected_paths",
+        "added_paths",
+        "changed_paths",
+        "created_paths",
+        "deleted_paths",
+        "topology_paths",
+        "graph_refs",
+        "selected_paths",
+        "paths",
+    ):
         refs = payload.get(field)
         if isinstance(refs, Sequence) and not isinstance(refs, str):
-            for ref in cast(Sequence[object], refs):
+            typed_refs = cast(Sequence[object], refs)
+            swept: list[Any] | None = None
+            for index, ref in enumerate(typed_refs):
                 if isinstance(ref, str) and not policy.can_read(ref):
-                    return False
+                    if swept is None:
+                        swept = list(typed_refs)
+                        marked()[field] = swept
+                    swept[index] = _REDACTED_PATH
     graph_path = payload.get("graph_path")
     if isinstance(graph_path, Sequence) and not isinstance(graph_path, str):
-        for segment in cast(Sequence[object], graph_path):
+        typed_segments = cast(Sequence[object], graph_path)
+        swept_segments: list[Any] | None = None
+        for index, segment in enumerate(typed_segments):
             if not isinstance(segment, Mapping):
                 continue
             endpoints = cast(Mapping[str, Any], segment)
-            for endpoint in (endpoints.get("source"), endpoints.get("target")):
-                if isinstance(endpoint, str) and not policy.can_read(endpoint):
-                    return False
-    return True
+            swept_segment: dict[str, Any] | None = None
+            for endpoint in ("source", "target"):
+                value = endpoints.get(endpoint)
+                if isinstance(value, str) and not policy.can_read(value):
+                    if swept_segments is None:
+                        swept_segments = list(typed_segments)
+                        marked()["graph_path"] = swept_segments
+                    if swept_segment is None:
+                        swept_segment = dict(endpoints)
+                        swept_segments[index] = swept_segment
+                    swept_segment[endpoint] = _REDACTED_PATH
+    return payload if redacted is None else redacted
 
 
 def _traversal_event_visible(policy: AccessPolicy, event: TraversalEvent) -> bool:
@@ -2899,16 +2953,15 @@ def _traversal_event_visible(policy: AccessPolicy, event: TraversalEvent) -> boo
 
 def _sweep_activity_payload(
     policy: AccessPolicy, event_type: str, payload: Mapping[str, Any]
-) -> Mapping[str, Any] | None:
-    """Redact token details for non-admins and sweep unreadable paths."""
+) -> Mapping[str, Any]:
+    """Redact token details for non-admins and unreadable paths in place."""
     if not policy.admin and event_type in (
         "token_created",
         "token_updated",
         "token_revoked",
     ):
         return {"redacted": True}
-    if not _activity_payload_readable(policy, payload):
-        return None
+    payload = _redact_unreadable_paths(policy, payload)
     if event_type not in ("token_created", "token_updated"):
         return payload
     raw_rules = payload.get("rules")
@@ -3009,8 +3062,6 @@ def _swept_sse_frame(
             str(envelope.get("event_type", "")),
             cast(Mapping[str, Any], payload),
         )
-        if swept is None:
-            return None
         if swept is payload:
             return frame
         rebuilt = cast("dict[str, Any]", data)

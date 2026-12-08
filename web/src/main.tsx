@@ -1409,7 +1409,7 @@ function AuditEventRow({ event, eventLabel }: { event: Activity; eventLabel: str
   const actorText = redacted ? 'Details visible to admin tokens only' : [text(actor.source), text(actor.name), text(actor.agent_principal)].filter(Boolean).join(' · ') || 'Actor unavailable (legacy event)'
   const targetText = [text(target.name), text(target.agent_principal)].filter(Boolean).join(' · ')
   return <Paper elevation={0} className="audit-row" sx={{ display: 'grid', gap: 0.5, p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1.5, my: 0.5, overflowWrap: 'anywhere' }}>
-    <Typography variant="body2"><strong>{eventLabel}</strong>{targetText ? ` · ${targetText}` : ''}{text(payload.path) ? ` · ${text(payload.path)}` : ''}{text(payload.status) ? ` · ${text(payload.status)}` : ''}</Typography>
+    <Typography variant="body2"><strong>{eventLabel}</strong>{targetText ? ` · ${targetText}` : ''}{text(payload.path) ? ` · ${text(payload.path)}` : ''}{text(payload.status) ? ` · ${text(payload.status)}` : ''}{text(payload.failure_reason) ? ` · ${text(payload.failure_reason)}` : ''}</Typography>
     <Typography variant="caption" color="text.secondary">{actorText} · <time dateTime={event.created_at}>{formatCreated(event.created_at) || 'Date unavailable'}</time></Typography>
   </Paper>
 }

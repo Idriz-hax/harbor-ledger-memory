@@ -98,7 +98,8 @@ def test_health_reports_mcp_enabled_and_active_token_count(tmp_path: Path) -> No
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
-    assert isinstance(body["read_only"], bool)
+    assert isinstance(body["config_read_only"], bool)
+    assert isinstance(body["effective_read_only"], bool)
     assert body["mcp"] == {"enabled": True, "active_tokens": 2}
 
 

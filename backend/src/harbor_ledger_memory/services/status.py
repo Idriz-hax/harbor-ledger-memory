@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -171,8 +171,25 @@ class CatalogStatusService:
 
 
 def vault_is_read_only(settings: Settings) -> bool:
-    """Whether no configured rule grants write access."""
+    """Whether no configured rule grants write access.
+
+    This is the *configuration* level: what the folder rules say, before
+    any per-token access rules are applied.  Use
+    :func:`tokens_write_somewhere` for the effective level that active
+    tokens actually have.
+    """
     return not any(rule.access.is_writable for rule in settings.folder_rules)
+
+
+def tokens_write_somewhere(tokens: Iterable[Any]) -> bool:
+    """Return whether any token record grants write access somewhere.
+
+    The aggregate behind ``/health``'s effective read-only level.  The
+    admin flag gates admin endpoints, not folder writes, so a token only
+    counts when one of its rules is writable.  An empty iterable means no
+    token can write — the vault is effectively read-only until one exists.
+    """
+    return any(rule.access.is_writable for token in tokens for rule in token.rules)
 
 
 def write_policy_payload(settings: Settings) -> dict[str, object]:
