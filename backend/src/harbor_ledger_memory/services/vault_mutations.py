@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import hashlib
 import inspect
@@ -9,7 +10,7 @@ import json
 import logging
 import posixpath
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any, Literal
@@ -211,6 +212,49 @@ class VaultMutationService:
         self._live_traversal = live_traversal or NullLiveTraversalPublisher()
         self._traversal_trace: str | None = None
         self._traversal_sequence = 0
+        self._scan_defer_depth = 0
+        self._scan_pending = False
+
+    @contextlib.contextmanager
+    def deferred_scans(self) -> Generator[None, None, None]:
+        """Defer the post-write full scan across a batch of writes.
+
+        A batch operation (consolidation) applies many writes in sequence;
+        each apply normally triggers a full vault rescan.  Inside this
+        context the per-write scan is skipped and a single scan runs when
+        the outermost context exits — even when the body raises — so the
+        catalog is indexed exactly once for the whole batch.
+
+        Re-entrant: nested contexts collapse into the outermost one.
+        """
+        self._scan_defer_depth += 1
+        try:
+            yield
+        finally:
+            self._scan_defer_depth -= 1
+            if self._scan_defer_depth == 0:
+                self._drain_deferred_scan()
+
+    def _drain_deferred_scan(self) -> None:
+        """Run one full scan for everything deferred during a batch."""
+        if not self._scan_pending:
+            return
+        self._scan_pending = False
+        scan_service = ScanService(
+            self.boundary,
+            self._session,
+            embedding_model=None,
+            activity_service=self.activity_service,
+            live_traversal=self._live_traversal,
+        )
+        if "trace_id" in inspect.signature(scan_service.full_scan).parameters:
+            scan_result = scan_service.full_scan(
+                trace_id=self._traversal_trace,
+                sequence_start=self._traversal_sequence,
+            )
+            self._traversal_sequence += scan_result.files_indexed
+        else:
+            scan_service.full_scan()
 
     @classmethod
     def from_settings(
@@ -1024,38 +1068,51 @@ class VaultMutationService:
             )
             return
 
-        try:
-            # Rescan through this service's activity fan-out so the post-
-            # write scan event reaches the application's live subscribers
-            # (an application-owned service on its own session, or the
-            # shared session's service by default).
-            scan_service = ScanService(
-                self.boundary,
-                self._session,
-                embedding_model=None,
-                activity_service=self.activity_service,
-                live_traversal=self._live_traversal,
-            )
-            if "trace_id" in inspect.signature(scan_service.full_scan).parameters:
-                scan_result = scan_service.full_scan(
-                    trace_id=trace,
-                    sequence_start=self._traversal_sequence,
+        if self._scan_defer_depth > 0:
+            # Batch mode (see deferred_scans): the write is durable and the
+            # batch context drains one scan for everything that landed, so
+            # skip the per-write full scan here.
+            self._scan_pending = True
+        else:
+            try:
+                # Rescan through this service's activity fan-out so the post-
+                # write scan event reaches the application's live subscribers
+                # (an application-owned service on its own session, or the
+                # shared session's service by default).
+                scan_service = ScanService(
+                    self.boundary,
+                    self._session,
+                    embedding_model=None,
+                    activity_service=self.activity_service,
+                    live_traversal=self._live_traversal,
                 )
-                self._traversal_sequence += scan_result.files_indexed
-            else:
-                scan_service.full_scan()
-        except Exception as exc:
-            if proposal.operation == "mkdir":
-                self._persist_reconciliation(
+                if "trace_id" in inspect.signature(
+                    scan_service.full_scan
+                ).parameters:
+                    scan_result = scan_service.full_scan(
+                        trace_id=trace,
+                        sequence_start=self._traversal_sequence,
+                    )
+                    self._traversal_sequence += scan_result.files_indexed
+                else:
+                    scan_service.full_scan()
+            except Exception as exc:
+                if proposal.operation == "mkdir":
+                    self._persist_reconciliation(
+                        proposal,
+                        f"reconciliation-required: {exc}",
+                        affected,
+                    )
+                    return
+                self._rollback_and_resolve(
                     proposal,
-                    f"reconciliation-required: {exc}",
+                    identity,
+                    original_content,
+                    write_result,
+                    str(exc),
                     affected,
                 )
                 return
-            self._rollback_and_resolve(
-                proposal, identity, original_content, write_result, str(exc), affected
-            )
-            return
 
         self._mark_applied(
             proposal, None if proposal.operation == "mkdir" else content_bytes, affected

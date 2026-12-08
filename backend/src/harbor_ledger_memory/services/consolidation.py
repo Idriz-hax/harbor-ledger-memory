@@ -118,9 +118,13 @@ class ConsolidationService:
         """Run every detector and return the proposal counts."""
         self._report = _MutableReport()
         rows = self._load_rows()
-        self._detect_duplicates(rows, policy)
-        self._detect_supersessions(rows, policy)
-        self._detect_clusters(rows, policy)
+        # Batch mode: detection runs against rows loaded above, and every
+        # auto-write apply would otherwise trigger a full vault rescan.
+        # Defer those scans; one scan indexes the whole batch on exit.
+        with self._mutations.deferred_scans():
+            self._detect_duplicates(rows, policy)
+            self._detect_supersessions(rows, policy)
+            self._detect_clusters(rows, policy)
         report = self._report
         return ConsolidationReport(
             duplicates=report.duplicates,

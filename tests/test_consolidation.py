@@ -365,3 +365,94 @@ def test_mcp_consolidate_tool_reports_counts(tmp_path: Path) -> None:
         hlm_mcp_token.reset(token)
         activity.close()
         token_service.close()
+
+
+# ----------------------------------------------------------------------
+# Batch scan deferral (item 6): consolidation applies many writes in one
+# pass; each auto-write used to trigger a full vault rescan (~1 min on a
+# large corpus, dominated by graph rebuilds).  deferred_scans() batches
+# them into a single index pass on context exit.
+# ----------------------------------------------------------------------
+
+
+def _count_full_scans(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Count ScanService.full_scan calls made after this point."""
+    from harbor_ledger_memory.services import vault_mutations as vm
+
+    counter = {"n": 0}
+    original = vm.ScanService.full_scan
+
+    def counting(self, *args, **kwargs):
+        counter["n"] += 1
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(vm.ScanService, "full_scan", counting)
+    return counter
+
+
+def test_auto_write_consolidation_defers_to_a_single_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vault(tmp_path)
+    harness = _Harness(tmp_path, access=FolderAccess.AUTO_WRITE)
+    counter = _count_full_scans(monkeypatch)
+
+    report = harness.service.run()
+
+    assert report.duplicates == 1
+    proposal = harness.proposals("AI/print-baseline-copy.md")[0]
+    assert proposal.status == "applied"
+    # The stub landed in the vault and the single drain scan indexed it.
+    stub = (tmp_path / "AI" / "print-baseline-copy.md").read_text()
+    assert "Merged into [[AI/print-baseline.md]]" in stub
+    note = harness.note("AI/print-baseline-copy.md")
+    assert "Merged into [[AI/print-baseline.md]]" in note.content
+    # One scan for the whole batch — not one per write.
+    assert counter["n"] == 1
+
+
+def test_auto_write_without_batch_scans_per_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vault(tmp_path)
+    harness = _Harness(tmp_path, access=FolderAccess.AUTO_WRITE)
+    counter = _count_full_scans(monkeypatch)
+
+    harness.mutations.request("AI/print-baseline-copy.md", EDITED_BODY)
+    harness.mutations.request("AI/resin-curing.md", OTHER_BODY)
+
+    # Control: outside a batch context each write scans on its own.
+    assert counter["n"] == 2
+
+
+def test_deferred_scans_nest_into_one_drain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vault(tmp_path)
+    harness = _Harness(tmp_path, access=FolderAccess.AUTO_WRITE)
+    counter = _count_full_scans(monkeypatch)
+
+    with harness.mutations.deferred_scans():
+        with harness.mutations.deferred_scans():
+            harness.mutations.request("AI/resin-curing.md", OTHER_BODY)
+        # Inner exit does not drain while an outer context is open.
+        assert counter["n"] == 0
+    # The outermost exit drains exactly one scan.
+    assert counter["n"] == 1
+
+
+def test_deferred_scans_drain_even_when_the_batch_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vault(tmp_path)
+    harness = _Harness(tmp_path, access=FolderAccess.AUTO_WRITE)
+    counter = _count_full_scans(monkeypatch)
+
+    with pytest.raises(RuntimeError), harness.mutations.deferred_scans():
+        harness.mutations.request("AI/resin-curing.md", OTHER_BODY)
+        raise RuntimeError("batch aborted mid-flight")
+
+    # The write landed and the drain scan indexed it despite the abort.
+    assert counter["n"] == 1
+    note = harness.note("AI/resin-curing.md")
+    assert "isopropyl alcohol" in note.content
