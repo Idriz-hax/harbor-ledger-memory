@@ -2507,6 +2507,7 @@ class TestRestartReconciliation:
         )
         session_a = CatalogSession(bind=engine_a)
         row_a = session_a.get(MemoryWriteProposal, pid_a)
+        assert row_a is not None
         row_a.status = "failed"
         row_a.failure_reason = (
             "write failed: target AI/proposed/collide.md already exists; "
@@ -2535,6 +2536,7 @@ class TestRestartReconciliation:
         )
         session_b = CatalogSession(bind=engine_b)
         row_b = session_b.get(MemoryWriteProposal, pid_b)
+        assert row_b is not None
         row_b.status = "failed"
         row_b.failure_reason = (
             "write failed: target AI/proposed/collide-gone.md already "

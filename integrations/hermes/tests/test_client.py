@@ -1,4 +1,5 @@
 import json
+from email.message import Message
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -182,7 +183,7 @@ def test_proposal_accepts_actual_server_operations(operation):
 @pytest.mark.parametrize("status", [401, 404, 413, 422])
 def test_http_errors_do_not_expose_body_or_token(monkeypatch, status):
     def fail(*_args, **_kwargs):
-        raise HTTPError("http://localhost", status, "bad", {}, None)
+        raise HTTPError("http://localhost", status, "bad", Message(), None)
 
     _patch_open(monkeypatch, fail)
     with pytest.raises(HLMError) as error:
@@ -203,7 +204,7 @@ def test_network_failures_raise(monkeypatch, failure):
 
 def test_json_api_errors_raise_without_exposing_token(monkeypatch):
     def fail(*_args, **_kwargs):
-        raise HTTPError("http://localhost", 401, "denied", {}, None)
+        raise HTTPError("http://localhost", 401, "denied", Message(), None)
 
     _patch_open(monkeypatch, fail)
     with pytest.raises(HLMError) as error:
@@ -249,7 +250,7 @@ def test_redirects_are_refused_and_reported_as_hlm_error(monkeypatch):
     class RedirectResponse:
         def open(self, request, timeout):
             opened.append(request)
-            raise HTTPError(request.full_url, 302, "redirect", {}, None)
+            raise HTTPError(request.full_url, 302, "redirect", Message(), None)
 
     monkeypatch.setattr(client, "build_opener", lambda handler: RedirectResponse())
     with pytest.raises(HLMError, match="HTTP 302"):

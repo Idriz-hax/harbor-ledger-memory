@@ -6,8 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from agent.memory_provider import MemoryProvider
-from agent.secret_scope import (
+from agent.memory_provider import (  # pyright: ignore[reportMissingImports]
+    MemoryProvider,
+)
+from agent.secret_scope import (  # pyright: ignore[reportMissingImports]
     build_profile_secret_scope,
     get_secret,
     reset_secret_scope,
@@ -119,21 +121,22 @@ class HLMProvider(MemoryProvider):
         ]
 
     def handle_tool_call(self, tool_name: str, arguments: dict[str, Any]) -> str:
-        if self._client is None:
+        client = self._client
+        if client is None:
             raise RuntimeError("HLM provider is not initialized")
         handlers = {
-            "hlm_query": lambda: self._client.query(arguments["query"]),
-            "hlm_get_note": lambda: self._client.get_note(arguments["path"]),
-            "hlm_get_notes_batch": lambda: self._client.get_notes_batch(
+            "hlm_query": lambda: client.query(arguments["query"]),
+            "hlm_get_note": lambda: client.get_note(arguments["path"]),
+            "hlm_get_notes_batch": lambda: client.get_notes_batch(
                 arguments["paths"]
             ),
-            "hlm_propose_write": lambda: self._client.propose_write(
+            "hlm_propose_write": lambda: client.propose_write(
                 arguments["path"], arguments["content"]
             ),
-            "hlm_propose_folder": lambda: self._client.propose_folder(
+            "hlm_propose_folder": lambda: client.propose_folder(
                 arguments["path"]
             ),
-            "hlm_pending_proposals": lambda: self._client.pending_proposals(
+            "hlm_pending_proposals": lambda: client.pending_proposals(
                 arguments.get("limit", 20), arguments.get("before_id")
             ),
         }

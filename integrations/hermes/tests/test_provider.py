@@ -1,7 +1,9 @@
 import json
 import sys
+from typing import cast
 
 import pytest
+from hlm.client import HLMClient
 
 
 def _install_host(monkeypatch):
@@ -88,7 +90,7 @@ def test_batch_note_tool_passes_paths_and_returns_per_path_results():
             return results
 
     provider = HLMProvider()
-    provider._client = Client()
+    provider._client = cast(HLMClient, Client())
     result = json.loads(
         provider.handle_tool_call("hlm_get_notes_batch", {"paths": paths})
     )
@@ -166,7 +168,7 @@ def test_prefetch_formats_only_selected_memory_context(monkeypatch):
                 "excluded": [{"path": "hidden.md"}],
             }
 
-    provider._client = Client()
+    provider._client = cast(HLMClient, Client())
     context = provider.prefetch("decision")
     assert context == "## Decision\nKeep it simple.\nSource: Notes/decision.md"
     assert "trace" not in context
@@ -182,14 +184,14 @@ def test_prefetch_empty_selection_is_empty_but_failures_raise():
         def query(self, _query):
             return {"selected_memories": []}
 
-    provider._client = EmptyClient()
+    provider._client = cast(HLMClient, EmptyClient())
     assert provider.prefetch("none") == ""
 
     class FailedClient:
         def query(self, _query):
             raise RuntimeError("HLM unavailable")
 
-    provider._client = FailedClient()
+    provider._client = cast(HLMClient, FailedClient())
     with pytest.raises(RuntimeError, match="HLM unavailable"):
         provider.prefetch("none")
 
@@ -205,7 +207,7 @@ def test_prefetch_forwards_query_without_adding_profile_or_session_context():
             queries.append(query)
             return {"selected_memories": []}
 
-    provider._client = Client()
+    provider._client = cast(HLMClient, Client())
     assert provider.prefetch("  exact query / no inferred project  ") == ""
     assert queries == ["  exact query / no inferred project  "]
 
@@ -242,7 +244,7 @@ def test_proposal_tool_returns_pending_status_without_approval_tools():
                 "next_before_id": None,
             }
 
-    provider._client = Client()
+    provider._client = cast(HLMClient, Client())
     schemas = provider.get_tool_schemas()
     names = {schema["function"]["name"] for schema in schemas}
     assert not any("approve" in name or "reject" in name for name in names)

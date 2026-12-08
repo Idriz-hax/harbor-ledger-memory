@@ -3,6 +3,7 @@ import sys
 import types
 from contextvars import ContextVar
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
@@ -11,8 +12,8 @@ try:
     importlib.import_module("agent.secret_scope")
 except ImportError:
     agent = types.ModuleType("agent")
-    memory_provider = types.ModuleType("agent.memory_provider")
-    secret_scope = types.ModuleType("agent.secret_scope")
+    memory_provider: Any = types.ModuleType("agent.memory_provider")
+    secret_scope: Any = types.ModuleType("agent.secret_scope")
     _scope = ContextVar("test_secret_scope", default={})
 
     class MemoryProvider:
