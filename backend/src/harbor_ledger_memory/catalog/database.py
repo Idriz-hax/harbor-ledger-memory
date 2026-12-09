@@ -19,7 +19,6 @@ from harbor_ledger_memory.catalog.models import (
     Link,
     Note,
     NoteVersion,
-    ScanRun,
 )
 from harbor_ledger_memory.domain.models import ParsedNote, Wikilink
 from harbor_ledger_memory.vault.temporal import version_valid_from
@@ -266,14 +265,18 @@ def rebuild_catalog(bind: Session | Engine) -> None:
 
 
 def clear_catalog(session: Session) -> None:
-    """Clear catalog-owned rows without committing the surrounding transaction."""
+    """Clear catalog-owned rows without committing the surrounding transaction.
+
+    ScanRun history is deliberately preserved: it is the audit trail of past
+    scans (surfaced as scan evidence by the status endpoint), not catalog
+    content, so a rebuild must not erase it.
+    """
     # Clear FTS explicitly so this remains correct even if a database was
     # created from an older migration without the note delete trigger.
     session.execute(text("DELETE FROM note_fts"))
     session.execute(delete(Link))
     session.execute(delete(Diagnostic))
     session.execute(delete(Note))
-    session.execute(delete(ScanRun))
 
 
 def _path_string(value: PurePosixPath | str) -> str:

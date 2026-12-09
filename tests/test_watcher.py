@@ -391,6 +391,57 @@ def test_direct_flush_is_rate_limited_without_consuming_pending(tmp_path: Path) 
     assert watcher._pending
 
 
+def test_watcher_start_does_not_schedule_a_boot_scan(tmp_path: Path) -> None:
+    ai = tmp_path / "AI"
+    ai.mkdir()
+    note = ai / "note.md"
+    note.write_text("# Note\n", encoding="utf-8")
+
+    class FakeObserver:
+        def schedule(self, handler: object, path: str, recursive: bool) -> None:
+            pass
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+        def join(self) -> None:
+            pass
+
+        def is_alive(self) -> bool:
+            return True
+
+    fake = _FakeScanService()
+    watcher = VaultWatchService(
+        VaultBoundary(Settings(vault_path=tmp_path)),
+        fake,
+        debounce_seconds=0.01,
+        min_scan_interval_seconds=0,
+        observer_factory=FakeObserver,
+    )
+    watcher.start()
+    try:
+        # The startup full scan belongs to initial_scan; starting the watcher
+        # must not queue a second full scan of its own (the old boot seed).
+        assert "" not in watcher._pending
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert fake.calls == 0
+        # A real vault event still triggers exactly one scan, via the
+        # incremental path now that no boot full-scan seed exists.
+        watcher.handle_event(note)
+        deadline = time.monotonic() + 2
+        while fake.calls == 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert fake.calls == 1
+        assert fake.incremental_calls
+    finally:
+        watcher.stop()
+
+
 def test_watcher_stop_waits_for_active_scan(tmp_path: Path) -> None:
     ai = tmp_path / "AI"
     ai.mkdir()

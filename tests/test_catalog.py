@@ -206,12 +206,25 @@ def test_rebuild_catalog_only_clears_catalog_tables(tmp_path: Path) -> None:
                 resolution_status="broken",
             )
         )
+        session.add(
+            ScanRun(
+                started_at="2026-01-01T00:00:00+00:00",
+                status="complete",
+                notes_indexed=1,
+                diagnostics_count=0,
+            )
+        )
         session.commit()
         rebuild_catalog(session)
 
         assert session.scalars(select(Note)).all() == []
         assert session.scalars(select(Link)).all() == []
         assert session.execute(text("SELECT count(*) FROM note_fts")).scalar_one() == 0
+        # Scan history is an audit trail, not catalog content: a rebuild
+        # preserves it rather than wiping past scan runs.
+        scan_runs = session.scalars(select(ScanRun)).all()
+        assert len(scan_runs) == 1
+        assert scan_runs[0].notes_indexed == 1
     finally:
         session.close()
         engine.dispose()

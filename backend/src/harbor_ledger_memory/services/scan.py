@@ -571,6 +571,7 @@ class ScanService:
     def incremental_scan(self, paths: list[str] | tuple[str, ...]) -> ScanResult:
         """Update only already-indexed Markdown identities with changed bytes."""
         with self._scan_lock:
+            started_at = _timestamp()
             session = self._session
             known = {path for (path,) in session.execute(select(Note.path))}
             if not paths or any(path not in known for path in paths):
@@ -607,11 +608,10 @@ class ScanService:
                     indexed_paths=tuple(sorted(known)),
                     content_hashes=old_hashes,
                 )
-                now = _timestamp()
                 scan = ScanRun(
-                    started_at=now,
+                    started_at=started_at,
                     status="complete",
-                    completed_at=now,
+                    completed_at=_timestamp(),
                     notes_indexed=0,
                     diagnostics_count=0,
                 )

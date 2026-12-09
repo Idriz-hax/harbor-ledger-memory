@@ -121,7 +121,10 @@ class VaultWatchService:
                 raise VaultPathError("index root is not an existing directory")
             observer = self._new_observer()
             self._observer = observer
-            self._pending[""] = time.monotonic()
+            # No boot scan here: initial_scan already ran the startup full
+            # scan, and _restart_observer_if_dead schedules a catch-up scan
+            # if the observer ever dies and is replaced. Seeding a pending
+            # scan at start only duplicated that boot scan.
             self._stopping.clear()
             self._worker = threading.Thread(
                 target=self._flush_loop,

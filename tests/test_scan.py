@@ -211,10 +211,14 @@ def test_incremental_reads_only_requested_and_unchanged_is_noop(
         result = service.incremental_scan(["AI/a.md"])
         assert reads == ["AI/a.md"]
         assert result.files_indexed == 0 and result.changed_paths == ()
-        assert (
-            session.scalar(select(ScanRun.status).order_by(ScanRun.id.desc()))
-            == "complete"
-        )
+        latest = session.scalars(select(ScanRun).order_by(ScanRun.id.desc())).first()
+        assert latest is not None
+        assert latest.status == "complete"
+        # An unchanged incremental scan still does real work (read + hash),
+        # so its recorded duration must be honest rather than
+        # started_at == completed_at.
+        assert latest.completed_at is not None
+        assert latest.started_at < latest.completed_at
     finally:
         session.close()
 
