@@ -85,6 +85,11 @@ from harbor_ledger_memory.services.live_traversal import (
     LiveTraversalPublisher,
     TraversalEvent,
 )
+from harbor_ledger_memory.services.maintenance import (
+    MaintenanceLLMError,
+    MaintenanceNotConfiguredError,
+    MaintenanceService,
+)
 from harbor_ledger_memory.services.memory import MemoryService
 from harbor_ledger_memory.services.memory_marks import MemoryMarkService, token_scope
 from harbor_ledger_memory.services.query import QueryService
@@ -404,6 +409,17 @@ class UpdateResponse(BaseModel):
     message: str
 
 
+class MaintenanceSettingsResponse(BaseModel):
+    """Maintenance LLM configuration shown by the settings API."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    llm_model: str | None
+    llm_base_url: str | None
+    max_notes_per_run: int
+
+
 class SettingsResponse(BaseModel):
     """Effective local configuration shown by the settings page/API."""
 
@@ -420,6 +436,7 @@ class SettingsResponse(BaseModel):
     config_path: str
     folders: list[str]
     theme: ThemeSettings
+    maintenance: MaintenanceSettingsResponse
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -465,6 +482,52 @@ class ActivityHistoryResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     events: list[ActivityEventResponse]
+
+
+class MaintenanceTidyRequest(BaseModel):
+    """Request body for the LLM-backed maintenance tidy pass."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dry_run: bool = False
+    max_notes: int | None = Field(default=None, ge=1)
+
+
+class MaintenanceDistillRequest(BaseModel):
+    """Request body for the LLM-backed lesson/memory distillation pass."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str | None = None
+    agent: str | None = None
+    dry_run: bool = False
+    max_notes: int | None = Field(default=None, ge=1)
+
+
+class MaintenanceChangeResponse(BaseModel):
+    """One planned, proposed, applied, denied, or skipped maintenance write."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    action: str
+    status: str
+    detail: str
+
+
+class MaintenanceReportResponse(BaseModel):
+    """Counts and per-change detail for one maintenance run."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: str
+    dry_run: bool
+    reviewed: int
+    proposed: int
+    applied: int
+    denied: int
+    skipped: int
+    changes: list[MaintenanceChangeResponse]
 
 
 class ScanResponse(BaseModel):
@@ -1319,9 +1382,7 @@ def create_app(
             path=identity.as_posix(), content=content, revision=snapshot.sha256
         )
 
-    @application.get(
-        "/api/v1/notes/history", response_model=NoteHistoryResponse
-    )
+    @application.get("/api/v1/notes/history", response_model=NoteHistoryResponse)
     def note_history(  # pyright: ignore[reportUnusedFunction]
         response: Response,
         path: str = Query(...),
@@ -1372,8 +1433,7 @@ def create_app(
             history = NoteHistoryService(
                 session,
                 path_filter=lambda candidate: (
-                    boundary.is_admitted(candidate)
-                    and auth.policy.can_read(candidate)
+                    boundary.is_admitted(candidate) and auth.policy.can_read(candidate)
                 ),
             )
             if as_of is not None:
@@ -1606,6 +1666,73 @@ def create_app(
             )
         except VaultWriteDenied as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+        finally:
+            session.close()
+            engine.dispose()
+
+    @application.post(
+        "/api/v1/maintenance/tidy",
+        response_model=MaintenanceReportResponse,
+        dependencies=[Depends(require_any_write)],
+    )
+    def run_maintenance_tidy(  # pyright: ignore[reportUnusedFunction]
+        request: MaintenanceTidyRequest,
+        auth: AuthContext = Depends(authenticated),
+    ) -> MaintenanceReportResponse:
+        """Run the LLM-backed tidy pass; writes enter the proposal queue."""
+        engine = create_database(settings.database_url)
+        session = CatalogSession(bind=engine)
+        try:
+            service = MaintenanceService.from_settings(
+                session,
+                settings,
+                max_notes_per_run=request.max_notes,
+                activity_service=activity_service,
+                live_traversal=live_traversal,
+            )
+            report = service.tidy(auth.policy, dry_run=request.dry_run)
+            return MaintenanceReportResponse.model_validate(report.to_dict())
+        except MaintenanceNotConfiguredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except MaintenanceLLMError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        finally:
+            session.close()
+            engine.dispose()
+
+    @application.post(
+        "/api/v1/maintenance/distill",
+        response_model=MaintenanceReportResponse,
+        dependencies=[Depends(require_any_write)],
+    )
+    def run_maintenance_distill(  # pyright: ignore[reportUnusedFunction]
+        request: MaintenanceDistillRequest,
+        auth: AuthContext = Depends(authenticated),
+    ) -> MaintenanceReportResponse:
+        """Distil durable lessons from text into memory note proposals."""
+        text = (request.text or "").strip()
+        if not text:
+            raise HTTPException(status_code=422, detail="text is required")
+        engine = create_database(settings.database_url)
+        session = CatalogSession(bind=engine)
+        try:
+            service = MaintenanceService.from_settings(
+                session,
+                settings,
+                max_notes_per_run=request.max_notes,
+                activity_service=activity_service,
+                live_traversal=live_traversal,
+            )
+            report = service.distill(
+                text, request.agent, auth.policy, dry_run=request.dry_run
+            )
+            return MaintenanceReportResponse.model_validate(report.to_dict())
+        except MaintenanceNotConfiguredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except MaintenanceLLMError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         finally:
             session.close()
             engine.dispose()

@@ -130,6 +130,7 @@ class MemorySettings(BaseSettings):
         if normalized not in {"local", "openai"}:
             raise ValueError("embedding_backend must be 'local' or 'openai'")
         return normalized
+
     short_term_window_hours: int = 24
     short_term_capacity: int = Field(
         default=50, validation_alias="HLM_SHORT_TERM_CAPACITY"
@@ -193,6 +194,61 @@ class MemorySettings(BaseSettings):
         if not 0 < v <= 0.5:
             raise ValueError("explicit_negative must be in (0, 0.5]")
         return v
+
+
+class MaintenanceSettings(BaseSettings):
+    """Configuration for the optional LLM-backed maintenance pass.
+
+    The maintenance LLM is an OpenAI-compatible chat completions endpoint
+    used for HLM's own upkeep: tidying/organising the note corpus and
+    distilling durable lessons/memories from chat transcripts. Absent
+    configuration (no base URL and no model) the feature is disabled and
+    no behaviour changes anywhere else. Mirrors the remote-embedding
+    convention: ``HLM_MAINT_LLM_*`` environment overrides plus the
+    ``[maintenance]`` section of the persistent TOML config.
+    """
+
+    model_config = SettingsConfigDict(populate_by_name=True)
+
+    llm_base_url: str | None = Field(
+        default=None, validation_alias="HLM_MAINT_LLM_BASE_URL"
+    )
+    llm_api_key: str | None = Field(
+        default=None, validation_alias="HLM_MAINT_LLM_API_KEY"
+    )
+    llm_model: str | None = Field(default=None, validation_alias="HLM_MAINT_LLM_MODEL")
+    llm_timeout_seconds: float = Field(
+        default=60.0, validation_alias="HLM_MAINT_LLM_TIMEOUT_SECONDS"
+    )
+    llm_max_tokens: int = Field(
+        default=2048, ge=1, validation_alias="HLM_MAINT_LLM_MAX_TOKENS"
+    )
+    max_notes_per_run: int = Field(
+        default=25, ge=1, validation_alias="HLM_MAINT_MAX_NOTES_PER_RUN"
+    )
+
+    @field_validator("llm_base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        normalized = value.strip().rstrip("/")
+        if not normalized:
+            return None
+        return normalized
+
+    @field_validator("llm_model")
+    @classmethod
+    def _validate_model(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        normalized = value.strip()
+        return normalized or None
+
+    @property
+    def enabled(self) -> bool:
+        """True when a base URL and a model name are both configured."""
+        return bool(self.llm_base_url and self.llm_model)
 
 
 class FrontendSettings(BaseModel):
@@ -303,6 +359,7 @@ class Settings(BaseSettings):
 
     retrieval: QuerySettings = Field(default_factory=QuerySettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
+    maintenance: MaintenanceSettings = Field(default_factory=MaintenanceSettings)
     frontend: FrontendSettings = Field(default_factory=FrontendSettings)
     theme: ThemeSettings = Field(default_factory=ThemeSettings)
     api: ApiSettings = Field(default_factory=ApiSettings)
@@ -375,7 +432,15 @@ class Settings(BaseSettings):
         """Load settings from an explicit TOML path, then environment."""
         values = _persistent_values(path)
         environment = _environment_values()
-        for section in ("memory", "frontend", "theme", "api", "mcp", "network"):
+        for section in (
+            "memory",
+            "maintenance",
+            "frontend",
+            "theme",
+            "api",
+            "mcp",
+            "network",
+        ):
             environment_section = environment.pop(section, None)
             if isinstance(environment_section, dict):
                 persistent_section = values.get(section, {})
@@ -490,6 +555,12 @@ def config_payload(settings: Settings) -> dict[str, Any]:
         "activity_retention_days": settings.activity_retention_days,
         "config_path": str(config_path()),
         "theme": settings.theme.model_dump(mode="json"),
+        "maintenance": {
+            "enabled": settings.maintenance.enabled,
+            "llm_model": settings.maintenance.llm_model,
+            "llm_base_url": settings.maintenance.llm_base_url,
+            "max_notes_per_run": settings.maintenance.max_notes_per_run,
+        },
     }
 
 
@@ -509,7 +580,15 @@ def _persistent_values(path: Path | None = None) -> dict[str, Any]:
             values[key] = raw[key]
     if "folder_rules" in values:
         values["folder_rules"] = _coerce_folder_rules(values["folder_rules"])
-    for section in ("memory", "frontend", "theme", "api", "mcp", "network"):
+    for section in (
+        "memory",
+        "maintenance",
+        "frontend",
+        "theme",
+        "api",
+        "mcp",
+        "network",
+    ):
         section_values = raw.get(section)
         if isinstance(section_values, dict):
             values[section] = dict(cast(dict[str, Any], section_values))
@@ -558,6 +637,20 @@ def _environment_values() -> dict[str, Any]:
             memory[field_name] = os.environ[environment_name]
     if memory:
         values["memory"] = memory
+    maintenance: dict[str, Any] = {}
+    maintenance_aliases = {
+        "HLM_MAINT_LLM_BASE_URL": "llm_base_url",
+        "HLM_MAINT_LLM_API_KEY": "llm_api_key",
+        "HLM_MAINT_LLM_MODEL": "llm_model",
+        "HLM_MAINT_LLM_TIMEOUT_SECONDS": "llm_timeout_seconds",
+        "HLM_MAINT_LLM_MAX_TOKENS": "llm_max_tokens",
+        "HLM_MAINT_MAX_NOTES_PER_RUN": "max_notes_per_run",
+    }
+    for environment_name, field_name in maintenance_aliases.items():
+        if environment_name in os.environ:
+            maintenance[field_name] = os.environ[environment_name]
+    if maintenance:
+        values["maintenance"] = maintenance
     for section, fields in {
         "frontend": ("enabled", "mode", "public_origin", "password_verifier"),
         "api": ("enabled",),
@@ -655,7 +748,15 @@ def _toml_document(values: dict[str, Any]) -> str:
                 f"{_toml_string(str(rule['access']))} }},"
             )
         lines.append("]")
-    for section in ("memory", "frontend", "theme", "api", "mcp", "network"):
+    for section in (
+        "memory",
+        "maintenance",
+        "frontend",
+        "theme",
+        "api",
+        "mcp",
+        "network",
+    ):
         section_values = values.get(section)
         if isinstance(section_values, dict):
             lines.append("")
@@ -703,6 +804,7 @@ __all__ = [
     "ThemeSettings",
     "ApiSettings",
     "McpSettings",
+    "MaintenanceSettings",
     "MemorySettings",
     "NetworkSettings",
     "Settings",

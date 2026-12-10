@@ -41,6 +41,12 @@ from harbor_ledger_memory.migrate import upgrade_to_head
 from harbor_ledger_memory.services.activity import ActivityService
 from harbor_ledger_memory.services.consolidation import ConsolidationService
 from harbor_ledger_memory.services.doctor import run_doctor
+from harbor_ledger_memory.services.maintenance import (
+    MaintenanceLLMError,
+    MaintenanceNotConfiguredError,
+    MaintenanceReport,
+    MaintenanceService,
+)
 from harbor_ledger_memory.services.memory_marks import (
     MemoryMarkScope,
     MemoryMarkService,
@@ -726,6 +732,107 @@ def consolidate(
         typer.echo(f"{key}: {value}")
 
 
+def _emit_maintenance(report: MaintenanceReport, json_output: bool) -> None:
+    payload = report.to_dict()
+    if json_output:
+        _emit(payload, True)
+        return
+    typer.echo(
+        f"{payload['mode']}: reviewed={payload['reviewed']} "
+        f"proposed={payload['proposed']} applied={payload['applied']} "
+        f"denied={payload['denied']} skipped={payload['skipped']}"
+    )
+    changes = cast(list[dict[str, str]], payload["changes"])
+    for change in changes:
+        line = f"  {change['status']:8} {change['action']:9} {change['path']}"
+        if change["detail"]:
+            line = f"{line} — {change['detail']}"
+        typer.echo(line)
+
+
+@app.command()
+def maintain(
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Plan actions; write nothing."
+    ),
+    max_notes: int | None = typer.Option(
+        None, "--max-notes", help="Cap on notes reviewed per run."
+    ),
+) -> None:
+    """Run the LLM-backed maintenance tidy pass over the note corpus."""
+    settings = _load_settings()
+    engine = create_database(settings.database_url)
+    session = CatalogSession(bind=engine)
+    try:
+        try:
+            service = MaintenanceService.from_settings(
+                session, settings, max_notes_per_run=max_notes
+            )
+            report = service.tidy(dry_run=dry_run)
+        except (MaintenanceNotConfiguredError, MaintenanceLLMError) as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+    finally:
+        session.close()
+        engine.dispose()
+    _emit_maintenance(report, json_output)
+
+
+@app.command()
+def distill(
+    source: str = typer.Argument(
+        "", help="Transcript or text to distill; use '-' for stdin."
+    ),
+    file: Path | None = typer.Option(
+        None, "--file", "-f", help="Read the transcript from this file."
+    ),
+    agent: str | None = typer.Option(
+        None,
+        "--agent",
+        "-a",
+        help="Store memories under AgentPrivate/<agent>/ for this agent.",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Plan memories; write nothing."
+    ),
+    max_notes: int | None = typer.Option(
+        None, "--max-notes", help="Cap on memories extracted per run."
+    ),
+) -> None:
+    """Distill durable lessons from a chat transcript into memory notes."""
+    if source.strip() and file is not None:
+        typer.echo("Error: provide inline text or --file, not both.", err=True)
+        raise typer.Exit(code=2)
+    if file is not None:
+        if str(file) == "-":
+            text = sys.stdin.read()
+        else:
+            text = file.read_text(encoding="utf-8")
+    else:
+        text = source
+    if not text.strip():
+        typer.echo("Error: no transcript text provided.", err=True)
+        raise typer.Exit(code=2)
+    settings = _load_settings()
+    engine = create_database(settings.database_url)
+    session = CatalogSession(bind=engine)
+    try:
+        try:
+            service = MaintenanceService.from_settings(
+                session, settings, max_notes_per_run=max_notes
+            )
+            report = service.distill(text, agent, dry_run=dry_run)
+        except (MaintenanceNotConfiguredError, MaintenanceLLMError) as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+    finally:
+        session.close()
+        engine.dispose()
+    _emit_maintenance(report, json_output)
+
+
 @app.command()
 def status(
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
@@ -1057,7 +1164,9 @@ def watch(
     settings = _load_settings()
     boundary = VaultBoundary(settings)
     service = VaultWatchService(
-        boundary, ScanService.from_settings(settings), debounce_seconds=debounce,
+        boundary,
+        ScanService.from_settings(settings),
+        debounce_seconds=debounce,
         min_scan_interval_seconds=settings.min_scan_interval_seconds,
     )
     service.start()

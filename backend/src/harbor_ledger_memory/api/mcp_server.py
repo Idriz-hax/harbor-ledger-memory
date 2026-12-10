@@ -31,6 +31,11 @@ from harbor_ledger_memory.services.access import AccessPolicy
 from harbor_ledger_memory.services.activity import ActivityService
 from harbor_ledger_memory.services.consolidation import ConsolidationService
 from harbor_ledger_memory.services.live_traversal import LiveTraversalPublisher
+from harbor_ledger_memory.services.maintenance import (
+    MaintenanceLLMError,
+    MaintenanceNotConfiguredError,
+    MaintenanceService,
+)
 from harbor_ledger_memory.services.memory_marks import MemoryMarkService, token_scope
 from harbor_ledger_memory.services.proactive import ProactiveSurfacingService
 from harbor_ledger_memory.services.query import QueryService
@@ -130,6 +135,10 @@ def build_mcp_server(
             "content and vault_list to enumerate readable note paths. "
             "Use consolidate to propose duplicate merges, supersessions, "
             "and cluster summaries into the approve queue. "
+            "When the optional maintenance LLM is configured, use maintain "
+            "to tidy the corpus and distill to extract durable lessons "
+            "from chat transcripts into memory notes (optionally scoped "
+            "to one agent). "
             "Retain query's trace_id using feedback to submit selected "
             "admitted paths as relevant or irrelevant. "
             "Call surface_proactive with trigger session_start when a "
@@ -662,6 +671,84 @@ def build_mcp_server(
             service = ConsolidationService(boundary, session, mutations)
             report = service.run(policy=policy)
             return json.dumps(report.to_dict())
+        finally:
+            session.close()
+            engine.dispose()
+
+    @mcp.tool()
+    def maintain(  # pyright: ignore[reportUnusedFunction]
+        dry_run: bool = False, max_notes: int | None = None
+    ) -> str:
+        """Run the LLM-backed maintenance tidy pass over the note corpus.
+
+        Requires the optional maintenance LLM (HLM_MAINT_LLM_* config);
+        returns a tool error when it is not configured. Reviews a bounded
+        set of catalog notes and proposes merges of near-duplicates,
+        tombstones of stale facts, and structural rewrites through the
+        normal proposal queue; nothing reaches the vault unless approved
+        (or the folder policy is auto-write).
+
+        Args:
+            dry_run: Plan actions without writing any proposals.
+            max_notes: Cap on notes reviewed in this run.
+
+        Returns:
+            JSON with the report: mode, dry_run, reviewed/proposed/applied/
+            denied/skipped counts, and per-change detail.
+        """
+        policy = _policy()
+        engine, session = _open_session()
+        try:
+            service = MaintenanceService.from_settings(
+                session,
+                settings,
+                max_notes_per_run=max_notes,
+                activity_service=activity_service,
+                live_traversal=live_traversal,
+            )
+            report = service.tidy(policy, dry_run=dry_run)
+            return json.dumps(report.to_dict())
+        except (MaintenanceNotConfiguredError, MaintenanceLLMError) as exc:
+            raise ToolError(str(exc)) from exc
+        finally:
+            session.close()
+            engine.dispose()
+
+    @mcp.tool()
+    def distill(  # pyright: ignore[reportUnusedFunction]
+        text: str, agent: str | None = None, dry_run: bool = False
+    ) -> str:
+        """Distill durable lessons from a chat transcript into memory notes.
+
+        Requires the optional maintenance LLM (HLM_MAINT_LLM_* config);
+        returns a tool error when it is not configured. Extracts facts,
+        lessons, decisions, and constraints worth remembering, then files
+        them as note proposals. With ``agent`` set, memories are scoped to
+        that agent under ``AgentPrivate/<agent>/``; otherwise they land in
+        the ``Maintenance/`` folder.
+
+        Args:
+            text: The chat transcript or text to review.
+            agent: Agent name to scope the memories under (optional).
+            dry_run: Plan memories without writing any proposals.
+
+        Returns:
+            JSON with the report: mode, dry_run, reviewed/proposed/applied/
+            denied/skipped counts, and per-change detail.
+        """
+        policy = _policy()
+        engine, session = _open_session()
+        try:
+            service = MaintenanceService.from_settings(
+                session,
+                settings,
+                activity_service=activity_service,
+                live_traversal=live_traversal,
+            )
+            report = service.distill(text, agent, policy, dry_run=dry_run)
+            return json.dumps(report.to_dict())
+        except (MaintenanceNotConfiguredError, MaintenanceLLMError) as exc:
+            raise ToolError(str(exc)) from exc
         finally:
             session.close()
             engine.dispose()
