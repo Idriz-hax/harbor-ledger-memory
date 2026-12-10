@@ -301,3 +301,43 @@ def test_activity_retention_rejects_non_positive(
     monkeypatch.setenv("HLM_ACTIVITY_RETENTION_DAYS", "0")
     with pytest.raises(ValidationError):
         Settings.load()
+
+
+def test_agent_private_and_consolidation_toml_keys_populate_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Top-level TOML bools populate Settings (regression: allowlist drop)."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HLM_VAULT_PATH", str(vault))
+    monkeypatch.delenv("HLM_AGENT_PRIVATE_ENABLED", raising=False)
+    monkeypatch.delenv("HLM_CONSOLIDATION_ENABLED", raising=False)
+
+    update_persistent_config(
+        {"agent_private_enabled": True, "consolidation_enabled": False}
+    )
+
+    loaded = Settings.load()
+    assert loaded.agent_private_enabled is True
+    assert loaded.consolidation_enabled is False
+
+
+def test_agent_private_and_consolidation_env_overrides_toml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Env vars still win over the persistent TOML values for both bools."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HLM_VAULT_PATH", str(vault))
+    update_persistent_config(
+        {"agent_private_enabled": False, "consolidation_enabled": True}
+    )
+
+    monkeypatch.setenv("HLM_AGENT_PRIVATE_ENABLED", "true")
+    monkeypatch.setenv("HLM_CONSOLIDATION_ENABLED", "false")
+
+    loaded = Settings.load()
+    assert loaded.agent_private_enabled is True
+    assert loaded.consolidation_enabled is False

@@ -575,6 +575,8 @@ def _persistent_values(path: Path | None = None) -> dict[str, Any]:
         "server_host",
         "server_port",
         "activity_retention_days",
+        "agent_private_enabled",
+        "consolidation_enabled",
     ):
         if key in raw:
             values[key] = raw[key]
@@ -610,6 +612,8 @@ def _environment_values() -> dict[str, Any]:
         "SERVER_HOST": "server_host",
         "SERVER_PORT": "server_port",
         "HLM_ACTIVITY_RETENTION_DAYS": "activity_retention_days",
+        "HLM_AGENT_PRIVATE_ENABLED": "agent_private_enabled",
+        "HLM_CONSOLIDATION_ENABLED": "consolidation_enabled",
     }
     for environment_name, field_name in aliases.items():
         if environment_name in os.environ:
@@ -734,9 +738,15 @@ def _toml_document(values: dict[str, Any]) -> str:
         "server_host",
         "server_port",
         "activity_retention_days",
+        "agent_private_enabled",
+        "consolidation_enabled",
     ):
         if key in values and values[key] is not None:
-            lines.append(f"{key} = {_toml_string(str(values[key]))}")
+            value = values[key]
+            if isinstance(value, bool):
+                lines.append(f"{key} = {str(value).lower()}")
+            else:
+                lines.append(f"{key} = {_toml_string(str(value))}")
     rules = values.get("folder_rules")
     if rules is not None:
         typed_rules = cast(list[dict[str, str]], rules)
