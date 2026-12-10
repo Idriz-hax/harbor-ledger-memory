@@ -27,6 +27,7 @@ from harbor_ledger_memory.config import (
     MaintenanceSettings,
     Settings,
 )
+from harbor_ledger_memory.services.access import AccessPolicy
 from harbor_ledger_memory.services.activity import ActivityService
 from harbor_ledger_memory.services.maintenance import (
     MaintenanceLLM,
@@ -87,13 +88,21 @@ def _settings(
     tmp_path: Path,
     *,
     access: FolderAccess = FolderAccess.PROPOSE_WRITE,
+    folder_rules: tuple[FolderRule, ...] | None = None,
+    agent_private_enabled: bool = False,
     maintenance: MaintenanceSettings | None = None,
 ) -> Settings:
+    rules = (
+        (FolderRule(path=PurePosixPath("AI"), access=access),)
+        if folder_rules is None
+        else folder_rules
+    )
     return Settings(
         vault_path=tmp_path,
         index_root=PurePosixPath("AI"),
         database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
-        folder_rules=(FolderRule(path=PurePosixPath("AI"), access=access),),
+        folder_rules=rules,
+        agent_private_enabled=agent_private_enabled,
         maintenance=maintenance or MaintenanceSettings(),
     )
 
@@ -124,8 +133,15 @@ class _Harness:
         llm: Any,
         *,
         access: FolderAccess = FolderAccess.PROPOSE_WRITE,
+        folder_rules: tuple[FolderRule, ...] | None = None,
+        agent_private_enabled: bool = False,
     ) -> None:
-        self.settings = _settings(tmp_path, access=access)
+        self.settings = _settings(
+            tmp_path,
+            access=access,
+            folder_rules=folder_rules,
+            agent_private_enabled=agent_private_enabled,
+        )
         self.engine = create_database(self.settings.database_url)
         self.session: Session = CatalogSession(bind=self.engine)
         self.boundary = VaultBoundary(self.settings)
@@ -139,6 +155,7 @@ class _Harness:
             self.mutations,
             llm,
             now=lambda: FIXED_NOW,
+            settings=self.settings,
         )
 
     def close(self) -> None:
@@ -452,6 +469,173 @@ def test_tidy_auto_write_applies_immediately(tmp_path: Path) -> None:
         harness.close()
 
 
+def test_tidy_first_party_applies_with_empty_folder_rules(tmp_path: Path) -> None:
+    """The live failure: empty folder_rules must not deny every write.
+
+    Maintenance is first-party: with no configured rules the internal
+    catch-all policy applies the tidy immediately instead of denying it.
+    """
+    _vault(tmp_path)
+    llm = _ScriptedLLM(
+        json.dumps(
+            {
+                "actions": [
+                    {
+                        "kind": "tombstone",
+                        "path": "AI/resin-curing.md",
+                        "reason": "stale",
+                    }
+                ]
+            }
+        )
+    )
+    harness = _Harness(tmp_path, llm, folder_rules=())
+    try:
+        report = harness.service.tidy()
+
+        assert report.applied == 1
+        assert report.proposed == 0
+        assert report.denied == 0
+        note = harness.session.scalar(
+            select(Note).where(Note.path == "AI/resin-curing.md")
+        )
+        assert note is not None
+        assert "Tombstoned during maintenance" in note.content
+        assert "Tombstoned during maintenance" in (
+            tmp_path / "AI" / "resin-curing.md"
+        ).read_text(encoding="utf-8")
+    finally:
+        harness.close()
+
+
+def test_tidy_first_party_deeper_read_only_rule_still_wins(tmp_path: Path) -> None:
+    """An explicit deeper folder rule beats the first-party catch-all."""
+    _vault(tmp_path)
+    (tmp_path / "AI" / "locked").mkdir()
+    locked_body = OTHER_BODY
+    (tmp_path / "AI" / "locked" / "secret.md").write_text(
+        _note_file(["type: note", "status: active", "tags: [sealed]"], locked_body),
+        encoding="utf-8",
+    )
+    llm = _ScriptedLLM(
+        json.dumps(
+            {
+                "actions": [
+                    {
+                        "kind": "tombstone",
+                        "path": "AI/resin-curing.md",
+                        "reason": "stale",
+                    },
+                    {
+                        "kind": "tombstone",
+                        "path": "AI/locked/secret.md",
+                        "reason": "also stale",
+                    },
+                ]
+            }
+        )
+    )
+    harness = _Harness(
+        tmp_path,
+        llm,
+        folder_rules=(
+            FolderRule(path=PurePosixPath("AI"), access=FolderAccess.AUTO_WRITE),
+            FolderRule(path=PurePosixPath("AI/locked"), access=FolderAccess.READ),
+        ),
+    )
+    try:
+        report = harness.service.tidy()
+
+        assert report.applied == 1
+        assert report.denied == 1
+        denied = [c for c in report.changes if c.status == "denied"]
+        assert len(denied) == 1
+        assert denied[0].path == "AI/locked/secret.md"
+        assert "read-only" in denied[0].detail
+        # The pinned folder is untouched; the auto-write rule applied.
+        assert (tmp_path / "AI" / "locked" / "secret.md").read_text(
+            encoding="utf-8"
+        ).endswith(locked_body + "\n")
+        assert "Tombstoned during maintenance" in (
+            tmp_path / "AI" / "resin-curing.md"
+        ).read_text(encoding="utf-8")
+    finally:
+        harness.close()
+
+
+def test_tidy_leaves_agent_private_alone_without_principal(tmp_path: Path) -> None:
+    """An unscoped tidy never reorganises agents' private memory."""
+    _vault(tmp_path)
+    (tmp_path / "AI" / "AgentPrivate" / "merlin").mkdir(parents=True)
+    private_body = OTHER_BODY
+    (tmp_path / "AI" / "AgentPrivate" / "merlin" / "secret.md").write_text(
+        _note_file(["type: note", "status: active", "tags: [private]"], private_body),
+        encoding="utf-8",
+    )
+    llm = _ScriptedLLM(
+        json.dumps(
+            {
+                "actions": [
+                    {
+                        "kind": "tombstone",
+                        "path": "AI/resin-curing.md",
+                        "reason": "stale",
+                    }
+                ]
+            }
+        )
+    )
+    harness = _Harness(tmp_path, llm, folder_rules=(), agent_private_enabled=True)
+    try:
+        report = harness.service.tidy()
+
+        # The private note is principal-gated: not even a candidate.
+        assert report.reviewed == 4
+        assert all(
+            not c.path.startswith("AI/AgentPrivate/") for c in report.changes
+        )
+        assert report.applied == 1
+        assert report.denied == 0
+        prompt = llm.requests[0][1]["content"]
+        assert "AI/AgentPrivate/merlin/secret.md" not in prompt
+        assert (tmp_path / "AI" / "AgentPrivate" / "merlin" / "secret.md").read_text(
+            encoding="utf-8"
+        ).endswith(private_body + "\n")
+    finally:
+        harness.close()
+
+
+def test_explicit_policy_beats_the_first_party_default(tmp_path: Path) -> None:
+    """A token-scoped policy keeps exactly its own semantics."""
+    _vault(tmp_path)
+    llm = _ScriptedLLM(
+        json.dumps(
+            {
+                "actions": [
+                    {
+                        "kind": "tombstone",
+                        "path": "AI/resin-curing.md",
+                        "reason": "stale",
+                    }
+                ]
+            }
+        )
+    )
+    harness = _Harness(tmp_path, llm, folder_rules=())
+    try:
+        restrictive = AccessPolicy(
+            (FolderRule(path=PurePosixPath("AI"), access=FolderAccess.READ),)
+        )
+        report = harness.service.tidy(restrictive)
+
+        # The catch-all would have auto-written; the explicit policy denies.
+        assert report.denied == 1
+        assert report.applied == 0
+        assert report.proposed == 0
+    finally:
+        harness.close()
+
+
 def test_tidy_does_not_requeue_pending_proposals(tmp_path: Path) -> None:
     _vault(tmp_path)
     llm = _ScriptedLLM(
@@ -534,7 +718,9 @@ def test_distill_agent_scoping_lands_under_agent_private(tmp_path: Path) -> None
             }
         )
     )
-    harness = _Harness(tmp_path, llm)
+    # AgentPrivate is principal-gated: the harness must enable it for the
+    # scoped distill to carry a principal that the gate accepts.
+    harness = _Harness(tmp_path, llm, agent_private_enabled=True)
     try:
         report = harness.service.distill(
             "Merlin: always cite your sources in research reports.", agent="Merlin"
@@ -548,6 +734,71 @@ def test_distill_agent_scoping_lands_under_agent_private(tmp_path: Path) -> None
         assert data["agent"] == "Merlin"
         assert data["model"] == "stub-model"
         assert "merlin" in proposal.content
+    finally:
+        harness.close()
+
+
+def test_distill_first_party_agent_scope_applies_under_agent_private(
+    tmp_path: Path,
+) -> None:
+    """First-party distill for agent X writes into AgentPrivate/X/ directly."""
+    _vault(tmp_path)
+    llm = _ScriptedLLM(
+        json.dumps(
+            {
+                "memories": [
+                    {
+                        "title": "Vesper owns the Friday review",
+                        "content": "The Friday review is owned by Vesper.",
+                    }
+                ]
+            }
+        )
+    )
+    harness = _Harness(tmp_path, llm, folder_rules=(), agent_private_enabled=True)
+    try:
+        report = harness.service.distill(
+            "Vesper: you own the Friday review from now on.", agent="Vesper"
+        )
+
+        assert report.applied == 1
+        assert report.proposed == 0
+        assert report.denied == 0
+        change = next(c for c in report.changes if c.action == "distill")
+        assert change.path.startswith("AI/AgentPrivate/vesper/")
+        written = tmp_path / change.path
+        assert written.is_file()
+        assert "Vesper" in written.read_text(encoding="utf-8")
+        proposal = harness.proposals(change.path)[0]
+        assert proposal.status == "applied"
+    finally:
+        harness.close()
+
+
+def test_distill_agent_scope_denied_when_agent_private_disabled(
+    tmp_path: Path,
+) -> None:
+    """AgentPrivate stays off unless the configuration enables it."""
+    _vault(tmp_path)
+    llm = _ScriptedLLM(
+        json.dumps(
+            {
+                "memories": [
+                    {
+                        "title": "Merlin prefers cited sources",
+                        "content": "Research answers must carry citations.",
+                    }
+                ]
+            }
+        )
+    )
+    harness = _Harness(tmp_path, llm, folder_rules=())
+    try:
+        report = harness.service.distill("cite your sources", agent="Merlin")
+
+        assert report.denied == 1
+        assert report.applied == 0
+        assert report.proposed == 0
     finally:
         harness.close()
 
@@ -602,6 +853,9 @@ def _cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HLM_INDEX_ROOT", "AI")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'catalog.db'}")
     monkeypatch.setenv("HLM_FOLDER_RULES", '[{"path":"AI","access":"propose-write"}]')
+    # AgentPrivate is principal-gated; the agent-scoped distill below needs
+    # it enabled for the scoped run to carry an accepted principal.
+    monkeypatch.setenv("HLM_AGENT_PRIVATE_ENABLED", "true")
     monkeypatch.setenv("HLM_MAINT_LLM_BASE_URL", "http://localhost:8000/v1")
     monkeypatch.setenv("HLM_MAINT_LLM_MODEL", "stub-model")
 

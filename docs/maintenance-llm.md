@@ -39,7 +39,9 @@ never echoed).
 # Review up to 25 notes and report what would change (writes nothing).
 hlm maintain --dry-run
 
-# Real run: proposes merges/tombstones/rewrites into the approve queue.
+# Real run: applies upkeep through the normal pipeline (first-party
+# auto-write by default; deeper folder rules can pin folders to
+# propose-write or read-only).
 hlm maintain
 
 # Distill lessons from inline text, scoped to an agent.
@@ -80,16 +82,25 @@ tools; they return the same JSON report and a tool error when unconfigured.
 - **Nothing bypasses the pipeline** — all vault writes are proposals via
   `VaultMutationService`, so admission checks, folder rules, and the
   approve queue all still apply. Denied writes are reported, not retried.
+- **First-party access** — maintenance is a first-party HLM function and
+  works on any folder the vault includes. On the system path (CLI and
+  in-process; i.e. no explicit token policy), the service builds an
+  internal access policy: the configured `folder_rules` plus a catch-all
+  rule at `"."` granted `auto-write`. Explicit deeper folder rules still
+  win by deepest match, so a folder pinned read-only (or propose-write)
+  in the configuration keeps that behaviour and its writes are reported
+  denied or queued accordingly. Token-scoped API/MCP calls are unaffected:
+  they keep exactly the policy bound to the calling token.
 - **Agent scoping** — `distill --agent X` files memories under
-  `<index_root>/AgentPrivate/X/`. The existing access policy decides who
-  may write there: a token bound to principal `X` can write its own folder;
-  other agents (and unbound tokens) are denied. As with all agent writes,
-  the `AgentPrivate/X/` folder must already exist on disk (the namespace
-  root is reserved); first-run denials for a brand-new agent folder are
-  expected and visible in the report. Unruled paths default to read-only,
-  so on a host with empty `folder_rules` CLI-driven writes are denied by
-  design — agent writes go through per-agent tokens (API/MCP) which carry
-  an `agent_principal` and may write their own `AgentPrivate` folder.
+  `<index_root>/AgentPrivate/X/`. `AgentPrivate` is principal-gated: a
+  system-path distill scoped to agent X carries principal `X` (together
+  with `agent_private_enabled` from the configuration), so that run may
+  write its own folder and the boundary creates missing agent folders on
+  demand. An unscoped tidy carries no principal, so `AgentPrivate/` is
+  neither reviewed nor reorganised — agents' private memory stays theirs.
+  For token-scoped calls the existing policy decides: a token bound to
+  principal `X` can write its own folder; other agents (and unbound
+  tokens) are denied, and a denied missing parent blocks the write.
 - **Embeddings preserved** — writes flow through the same scan/preserve
   path as every other mutation (the `e6c0af4` fix), so note vectors survive
   maintenance rewrites.

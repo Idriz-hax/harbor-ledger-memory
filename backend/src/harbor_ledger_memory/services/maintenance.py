@@ -15,6 +15,16 @@ Every write goes through
 the vault boundary, or the folder access rules.  Without configuration
 (``MaintenanceSettings.enabled`` false) the feature is absent: no
 network calls and zero behaviour change anywhere else.
+
+Maintenance is a first-party HLM function: when the caller passes no
+explicit policy (the CLI and in-process system path), the service builds
+an internal :class:`~harbor_ledger_memory.services.access.AccessPolicy`
+that combines the configured folder rules with a catch-all rule at ``"."``
+granted ``AUTO_WRITE``, so any vault-included path is writable.  Deeper
+explicit folder rules still win by deepest match, and ``AgentPrivate``
+stays principal-gated: only a distill scoped to an agent carries that
+agent's principal.  An explicit policy (token-scoped API/MCP calls) keeps
+exactly its own semantics.
 """
 
 from __future__ import annotations
@@ -35,7 +45,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from harbor_ledger_memory.catalog.models import MemoryWriteProposal, Note
-from harbor_ledger_memory.config import Settings
+from harbor_ledger_memory.config import FolderAccess, FolderRule, Settings
 from harbor_ledger_memory.services.access import AccessPolicy
 from harbor_ledger_memory.services.activity import ActivityService
 from harbor_ledger_memory.services.vault_mutations import (
@@ -384,12 +394,14 @@ class MaintenanceService:
         *,
         now: Any | None = None,
         max_notes_per_run: int = 25,
+        settings: Settings | None = None,
     ) -> None:
         self._session = session
         self._mutations = mutations
         self._llm = llm
         self._now: Any = now or _default_now
         self._max_notes_per_run = max(1, int(max_notes_per_run))
+        self._settings = settings
 
     @classmethod
     def from_settings(
@@ -414,7 +426,7 @@ class MaintenanceService:
         if llm is None:
             llm = build_maintenance_llm(settings)
         limit = max_notes_per_run or settings.maintenance.max_notes_per_run
-        return cls(session, mutations, llm, max_notes_per_run=limit)
+        return cls(session, mutations, llm, max_notes_per_run=limit, settings=settings)
 
     # ------------------------------------------------------------------
     # Public API
@@ -427,9 +439,16 @@ class MaintenanceService:
         dry_run: bool = False,
         max_notes: int | None = None,
     ) -> MaintenanceReport:
-        """Review up to ``max_notes`` catalog notes and propose upkeep writes."""
+        """Review up to ``max_notes`` catalog notes and propose upkeep writes.
+
+        With no explicit ``policy`` this is the first-party system path:
+        an internal policy makes every vault-included path writable
+        (subject to deeper explicit folder rules), while ``AgentPrivate``
+        stays principal-gated and is left alone by an unscoped tidy.
+        """
+        effective_policy = policy if policy is not None else self._system_policy(None)
         limit = _bounded_limit(max_notes, self._max_notes_per_run)
-        candidates = self._load_candidates(limit, policy)
+        candidates = self._load_candidates(limit, effective_policy)
         if not candidates:
             return MaintenanceReport(mode="tidy", dry_run=dry_run, reviewed=0)
         actions = self._ask_tidy(candidates, limit)
@@ -450,7 +469,9 @@ class MaintenanceService:
         with self._mutations.deferred_scans():
             for path, content, action, data in writes:
                 try:
-                    proposal = self._mutations.request(path, content, policy=policy)
+                    proposal = self._mutations.request(
+                        path, content, policy=effective_policy
+                    )
                 except VaultWriteDenied as exc:
                     denied += 1
                     changes.append(
@@ -502,7 +523,16 @@ class MaintenanceService:
 
         With ``agent`` set, memories land under ``AgentPrivate/<agent>/``;
         otherwise under the ``Maintenance/`` folder inside the index root.
+
+        With no explicit ``policy`` this is the first-party system path:
+        the internal policy makes every vault-included path writable
+        (subject to deeper explicit folder rules), and an agent-scoped
+        run carries that agent's principal so ``AgentPrivate/<agent>/``
+        is writable by it.
         """
+        effective_policy = (
+            policy if policy is not None else self._system_policy(agent)
+        )
         limit = _bounded_limit(max_notes, self._max_notes_per_run)
         cleaned = text.strip()
         if not cleaned:
@@ -545,10 +575,14 @@ class MaintenanceService:
                     )
                 )
             return self._report("distill", True, len(memories), changes)
+        if agent and policy is None:
+            self._prepare_agent_folder(agent)
         with self._mutations.deferred_scans():
             for path, content, data in writes:
                 try:
-                    proposal = self._mutations.request(path, content, policy=policy)
+                    proposal = self._mutations.request(
+                        path, content, policy=effective_policy
+                    )
                 except VaultWriteDenied as exc:
                     denied += 1
                     changes.append(
@@ -602,6 +636,56 @@ class MaintenanceService:
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
+
+    def _system_policy(self, agent: str | None) -> AccessPolicy | None:
+        """Build the first-party policy for the system (no-policy) path.
+
+        Maintenance is a first-party HLM function: it may write anywhere
+        in the indexed vault.  The catch-all rule at ``"."`` makes every
+        vault-included path auto-writable; explicit deeper folder rules
+        still win by deepest match, so a folder pinned read-only in the
+        configuration stays read-only.  ``AgentPrivate`` stays
+        principal-gated: only a distill scoped to agent X carries
+        principal X, so an unscoped tidy never reorganises agents'
+        private memory.
+
+        Returns ``None`` when the service was built without settings
+        (direct in-process construction); callers then fall back to the
+        boundary's folder rules, preserving the previous behaviour.
+        """
+        settings = self._settings
+        if settings is None:
+            return None
+        return AccessPolicy(
+            (
+                *settings.folder_rules,
+                FolderRule(path=PurePosixPath("."), access=FolderAccess.AUTO_WRITE),
+            ),
+            agent_principal=_agent_slug(agent) if agent else None,
+            agent_private_enabled=settings.agent_private_enabled,
+            agent_private_root=settings.index_root / "AgentPrivate",
+        )
+
+    def _prepare_agent_folder(self, agent: str) -> None:
+        """Create ``AgentPrivate/<agent>/`` before an agent-scoped distill.
+
+        The ``AgentPrivate`` namespace root is reserved: paths at or above
+        its depth resolve to NONE even for the owning principal, so a
+        brand-new agent folder would be denied by its own missing
+        ancestors.  Preparing the directory through the boundary first
+        leaves the file write itself to pass every normal policy check.
+        Only used on the first-party system path; token-scoped policies
+        keep their historical first-run behaviour.
+        """
+        settings = self._settings
+        if settings is None or not settings.agent_private_enabled:
+            return
+        directory = (
+            PurePosixPath(self._mutations.boundary.index_relative)
+            / "AgentPrivate"
+            / _agent_slug(agent)
+        )
+        self._mutations.boundary.atomic_mkdir(directory)
 
     def _report(
         self,
