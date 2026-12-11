@@ -14,7 +14,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from harbor_ledger_memory.catalog.database import CatalogSession
-from harbor_ledger_memory.catalog.models import Note
+from harbor_ledger_memory.catalog.models import Link, Note
 from harbor_ledger_memory.services.scan import resolve_target
 from harbor_ledger_memory.vault.links import parse_wikilinks
 
@@ -84,39 +84,79 @@ class GraphBuilder:
         self._path_filter = path_filter
 
     def build(self) -> nx.MultiDiGraph[str]:
+        # Column-limited load: the graph needs path/title/type/status/summary/
+        # frontmatter only — never the content blob.  Links are batch-loaded
+        # in one query (grouped by source path) instead of lazily per note;
+        # the previous relationship access issued one SELECT per note (~1.9k
+        # round-trips on a large vault) and dominated query latency.
+        rows = self._session.execute(
+            select(
+                Note.path,
+                Note.title,
+                Note.type,
+                Note.status,
+                Note.summary,
+                Note.frontmatter_json,
+            ).order_by(Note.path)
+        ).all()
         notes = [
-            note
-            for note in self._session.scalars(select(Note).order_by(Note.path)).all()
-            if self._path_filter is None or self._path_filter(note.path)
+            row
+            for row in rows
+            if self._path_filter is None or self._path_filter(row.path)
         ]
-        known_paths = tuple(note.path for note in notes)
+        known_paths = tuple(row.path for row in notes)
+        links_by_source = self._resolved_links_by_source()
         graph: nx.MultiDiGraph[str] = nx.MultiDiGraph()
-        for note in notes:
-            node_type = infer_node_type(note)
+        for row in notes:
+            node_type = infer_node_type(row)
             graph.add_node(
-                note.path,
-                path=note.path,
-                title=note.title,
+                row.path,
+                path=row.path,
+                title=row.title,
                 node_type=node_type.value,
                 type=node_type.value,
                 kind=node_kind(node_type),
-                status=note.status,
-                note_type=note.type,
-                summary=note.summary,
+                status=row.status,
+                note_type=row.type,
+                summary=row.summary,
             )
 
-        self._add_explicit_links(graph, notes)
+        self._add_explicit_links(graph, notes, links_by_source)
         self._add_parent_edges(graph, notes, known_paths)
         self._add_contains_edges(graph, notes)
         return graph
 
+    def _resolved_links_by_source(self) -> dict[str, list[Any]]:
+        """Explicit, resolved links grouped by source path, ordered by id.
+
+        Ordering preserves the per-note ``Link.id`` sequence the previous
+        lazy-loaded relationship produced, so edge insertion order — and
+        therefore MultiDiGraph edge keys and activation provenance — is
+        unchanged.
+        """
+        rows = self._session.execute(
+            select(
+                Link.id,
+                Link.source_path,
+                Link.normalized_target,
+                Link.raw,
+            )
+            .where(Link.explicit.is_(True), Link.resolution_status == "resolved")
+            .order_by(Link.source_path, Link.id)
+        ).all()
+        grouped: dict[str, list[Any]] = {}
+        for row in rows:
+            grouped.setdefault(row.source_path, []).append(row)
+        return grouped
+
     def _add_explicit_links(
-        self, graph: nx.MultiDiGraph[str], notes: Iterable[Note]
+        self,
+        graph: nx.MultiDiGraph[str],
+        notes: Iterable[Any],
+        links_by_source: dict[str, list[Any]],
     ) -> None:
         for note in notes:
-            for link in sorted(note.links, key=lambda value: value.id):
-                if not link.explicit or link.resolution_status != "resolved":
-                    continue
+            for link in links_by_source.get(note.path, ()):
                 target = link.normalized_target
                 if target is None or target not in graph:
                     continue
@@ -135,25 +175,33 @@ class GraphBuilder:
     def _add_parent_edges(
         self,
         graph: nx.MultiDiGraph[str],
-        notes: Iterable[Note],
+        notes: Iterable[Any],
         known_paths: tuple[str, ...],
     ) -> None:
+        # Resolution is a pure function of (target, source folder), and the
+        # corpus repeats parents heavily (1198 notes -> 146 unique pairs),
+        # so memoising keeps the O(n) basename fallback off the hot path.
+        cache: dict[tuple[str, str], str | None] = {}
         for note in notes:
             parent = _parent_target(note)
             if parent is None:
                 continue
-            resolution = resolve_target(
-                parent,
-                note.path,
-                known_paths,
-                ai_prefix=_ai_prefix(known_paths),
-            )
-            parent_path = resolution.target
-            if (
-                resolution.status != "resolved"
-                or parent_path is None
-                or parent_path not in graph
-            ):
+            key = (parent, PurePosixPath(note.path).parent.as_posix())
+            if key not in cache:
+                resolution = resolve_target(
+                    parent,
+                    note.path,
+                    known_paths,
+                    ai_prefix=_ai_prefix(known_paths),
+                )
+                cache[key] = (
+                    resolution.target
+                    if resolution.status == "resolved"
+                    and resolution.target is not None
+                    else None
+                )
+            parent_path = cache[key]
+            if parent_path is None or parent_path not in graph:
                 continue
             graph.add_edge(
                 parent_path,
@@ -167,7 +215,7 @@ class GraphBuilder:
             )
 
     def _add_contains_edges(
-        self, graph: nx.MultiDiGraph[str], notes: Iterable[Note]
+        self, graph: nx.MultiDiGraph[str], notes: Iterable[Any]
     ) -> None:
         """Connect every note to its closest enclosing ``index.md``.
 
@@ -202,8 +250,12 @@ class GraphBuilder:
                 break
 
 
-def infer_node_type(note: Note) -> NodeType:
-    """Infer a node type, preferring explicit frontmatter over location."""
+def infer_node_type(note: Any) -> NodeType:
+    """Infer a node type, preferring explicit frontmatter over location.
+
+    Accepts either a ``Note`` ORM object or the column-limited row the
+    builder loads (both expose ``.path`` and ``.type``).
+    """
     if note.type is not None:
         return _EXPLICIT_TYPES.get(_normalize_type(note.type), NodeType.FILE)
 
@@ -228,7 +280,7 @@ def node_kind(node_type: NodeType | str) -> str:
         return NodeType.FILE.value.lower()
 
 
-def _parent_target(note: Note) -> str | None:
+def _parent_target(note: Any) -> str | None:
     try:
         loaded: object = json.loads(note.frontmatter_json)
     except (TypeError, ValueError):
