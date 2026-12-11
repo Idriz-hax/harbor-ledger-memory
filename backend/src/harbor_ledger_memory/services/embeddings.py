@@ -71,6 +71,16 @@ def _optional_numpy() -> Any:
 _NP: Any = _optional_numpy()
 
 
+def numpy_module() -> Any:
+    """Return the resolved :mod:`numpy` module, or ``None`` when absent.
+
+    Public accessor over the private :data:`_NP` so callers read the
+    current value at call time — honouring test monkeypatches — without
+    reaching into the module's privates.
+    """
+    return _NP
+
+
 def batched_cosine_similarity(
     query_vector: tuple[float, ...],
     rows: Iterable[tuple[str, bytes]],

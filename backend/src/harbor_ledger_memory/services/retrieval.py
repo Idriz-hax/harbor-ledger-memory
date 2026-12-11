@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Iterable
-from typing import cast
+from typing import Any, cast
 
 from sqlalchemy import select
 from sqlalchemy import text as sa_text
@@ -21,6 +21,7 @@ from harbor_ledger_memory.services.embeddings import (
     RemoteEmbeddingService,
     batched_cosine_similarity,
     effective_embedding_model,
+    numpy_module,
 )
 from harbor_ledger_memory.services.search import plain_tokens, quote_fts_token
 
@@ -38,6 +39,19 @@ _EMBEDDING_WEIGHT = 0.60
 _GATE_MAX_DF_RATIO = 0.10
 # Path-admission memo ceiling: the catalog is bounded well below this.
 _ADMISSION_CACHE_MAX = 20000
+# Semantic candidates beyond this rank never reach the final cut
+# (max_seed_nodes defaults to 10; 5x headroom keeps ranking stable when
+# metadata boosts reorder the tail). The whole-corpus candidate set made
+# the scoring pass the hot path on large vaults.
+_SEMANTIC_TOP_K = 50
+# Decoded embedding-matrix cache: key is (database url, model name,
+# COUNT(*), MAX(created_at)) of the model's rows — insert, delete and
+# re-embed all change the fingerprint. Oldest entries are evicted past
+# the cap.
+_EMBEDDING_MATRIX_CACHE: dict[
+    tuple[str, str, int, str], tuple[tuple[str, ...], Any, Any]
+] = {}
+_EMBEDDING_MATRIX_CACHE_MAX = 8
 
 
 def _normalize_fts_scores(scores: list[float]) -> dict[int, float]:
@@ -170,6 +184,90 @@ class HybridRetrievalService:
             self._admission_cache[path] = admitted
         return admitted
 
+    def _semantic_similarities(
+        self, emb_model: str, query_text: str
+    ) -> dict[str, float]:
+        """Semantic similarities of one query against the embedded corpus.
+
+        The decoded corpus matrix is cached per (database, model,
+        fingerprint); the fingerprint is ``COUNT(*)`` and
+        ``MAX(created_at)`` of the model's rows, so inserts, deletes and
+        re-embeds all invalidate it. Without numpy — or on a mixed-
+        dimension corpus — the per-pair path is kept.
+        """
+        if self._memory_settings.embedding_backend == "openai":
+            embedding_svc: EmbeddingService | RemoteEmbeddingService = (
+                RemoteEmbeddingService(
+                    emb_model,
+                    self._memory_settings.embedding_base_url or "",
+                    api_key=self._memory_settings.embedding_api_key,
+                )
+            )
+        else:
+            embedding_svc = EmbeddingService(emb_model)
+        query_vector = embedding_svc.encode(query_text[:_MAX_QUERY_LENGTH])
+
+        numpy = numpy_module()
+        fingerprint_row = self._session.execute(
+            sa_text(
+                "SELECT COUNT(*), COALESCE(MAX(created_at), '') "
+                "FROM note_embeddings WHERE model_name = :model"
+            ),
+            {"model": emb_model},
+        ).one()
+        cache_key = (
+            str(self._session.get_bind().engine.url),
+            emb_model,
+            int(fingerprint_row[0]),
+            str(fingerprint_row[1]),
+        )
+        cached = _EMBEDDING_MATRIX_CACHE.get(cache_key)
+        if cached is not None:
+            paths, matrix, row_norms = cached
+        else:
+            emb_rows = self._session.execute(
+                select(NoteEmbedding.note_path, NoteEmbedding.embedding_blob).where(
+                    NoteEmbedding.model_name == emb_model
+                )
+            ).all()
+            dim = len(query_vector)
+            uniform = all(len(row[1]) == dim * 4 for row in emb_rows)
+            if numpy is None or not emb_rows or not uniform:
+                return batched_cosine_similarity(
+                    query_vector,
+                    [
+                        (str(row[0]), bytes(row[1]))
+                        for row in emb_rows
+                        if self._admitted(str(row[0]))
+                    ],
+                )
+            paths = tuple(str(row[0]) for row in emb_rows)
+            matrix = (
+                numpy.frombuffer(
+                    b"".join(bytes(row[1]) for row in emb_rows), dtype="<f4"
+                )
+                .reshape(len(emb_rows), dim)
+                .astype(numpy.float64)
+            )
+            row_norms = numpy.linalg.norm(matrix, axis=1)
+            _EMBEDDING_MATRIX_CACHE[cache_key] = (paths, matrix, row_norms)
+            while len(_EMBEDDING_MATRIX_CACHE) > _EMBEDDING_MATRIX_CACHE_MAX:
+                _EMBEDDING_MATRIX_CACHE.pop(next(iter(_EMBEDDING_MATRIX_CACHE)))
+
+        query_array = numpy.asarray(query_vector, dtype=numpy.float64)
+        query_norm = float(numpy.linalg.norm(query_array))
+        if query_norm == 0.0:
+            return {}
+        dots = matrix @ query_array
+        scaled = numpy.zeros_like(dots)
+        nonzero = row_norms > 0.0
+        scaled[nonzero] = dots[nonzero] / (row_norms[nonzero] * query_norm)
+        return {
+            path: float(similarity)
+            for path, similarity in zip(paths, scaled.tolist())
+            if similarity > 0.0 and self._admitted(path)
+        }
+
     def seeds(
         self,
         query: str,
@@ -191,7 +289,11 @@ class HybridRetrievalService:
         token_set = {t.lower() for t in tokens}
         fts_query = " OR ".join(quote_fts_token(t) for t in tokens)
 
-        # --- Phase 1: FTS search (with generous limit to capture all candidates) ---
+        # --- Phase 1: FTS search (capped candidate set) ---
+        # bm25 ordering puts the strongest lexical matches first; the cap
+        # bounds the scoring pass (the hot path on large vaults). Tag and
+        # semantic candidates are unioned in below, so notes missed here
+        # still surface through those signals.
         fts_statement = sa_text(
             """
             SELECT notes.path, bm25(note_fts) AS score
@@ -199,7 +301,7 @@ class HybridRetrievalService:
             JOIN note_fts ON note_fts.rowid = notes.id
             WHERE note_fts MATCH :query
             ORDER BY score, notes.path
-            LIMIT 500
+            LIMIT 200
             """
         )
         fts_rows = self._session.execute(fts_statement, {"query": fts_query}).mappings()
@@ -276,36 +378,19 @@ class HybridRetrievalService:
             base_url=self._memory_settings.embedding_base_url,
         )
         if emb_model:
-            emb_rows = self._session.execute(
-                select(NoteEmbedding.note_path, NoteEmbedding.embedding_blob).where(
-                    NoteEmbedding.model_name == emb_model
+            try:
+                embedding_map = self._semantic_similarities(emb_model, query)
+            except Exception:
+                embedding_map = {}
+            if embedding_map:
+                # Only the strongest semantic matches join the candidate
+                # set; promoting the whole embedded corpus made the
+                # scoring pass the hot path on large vaults.
+                top_k = max(_SEMANTIC_TOP_K, 5 * self._settings.max_seed_nodes)
+                ranked = sorted(
+                    embedding_map.items(), key=lambda item: (-item[1], item[0])
                 )
-            ).all()
-            if emb_rows:
-                try:
-                    if self._memory_settings.embedding_backend == "openai":
-                        embedding_svc: EmbeddingService | RemoteEmbeddingService = (
-                            RemoteEmbeddingService(
-                                emb_model,
-                                self._memory_settings.embedding_base_url or "",
-                                api_key=self._memory_settings.embedding_api_key,
-                            )
-                        )
-                    else:
-                        embedding_svc = EmbeddingService(emb_model)
-                    admitted_rows = [
-                        (str(row[0]), bytes(row[1]))
-                        for row in emb_rows
-                        if self._admitted(str(row[0]))
-                    ]
-                    embedded_paths = {path for path, _blob in admitted_rows}
-                    embedding_map = batched_cosine_similarity(
-                        embedding_svc.encode(query[:_MAX_QUERY_LENGTH]),
-                        admitted_rows,
-                    )
-                    candidate_paths.update(embedded_paths)
-                except Exception:
-                    embedding_map = {}
+                candidate_paths.update(path for path, _similarity in ranked[:top_k])
 
         # --- Superseded-aware seeds (opt-in) ---
         # Paths whose note is gone but whose content survives only in the
@@ -353,11 +438,26 @@ class HybridRetrievalService:
         if not candidate_paths:
             return ()
 
-        notes_stmt = select(Note).where(Note.path.in_(candidate_paths))
-        candidate_notes = {
-            note.path: note
-            for note in self._session.scalars(notes_stmt)
-            if self._admitted(note.path)
+        # Column-only load: live-candidate scoring reads title, summary and
+        # tags — never the (multi-KB) body — so hydrating full Note rows for
+        # the whole candidate set is pure overhead. Archived notes carry
+        # their own content below.
+        notes_stmt = select(
+            Note.path, Note.title, Note.summary, Note.frontmatter_json
+        ).where(Note.path.in_(candidate_paths))
+        candidate_notes: dict[str, Note] = {
+            str(path): Note(
+                path=str(path),
+                title=str(title),
+                summary=summary,
+                frontmatter_json=str(frontmatter_json),
+                content="",
+                content_hash="",
+            )
+            for path, title, summary, frontmatter_json in self._session.execute(
+                notes_stmt
+            )
+            if self._admitted(str(path))
         }
         candidate_notes.update(archived_notes)
 
