@@ -32,6 +32,7 @@ from harbor_ledger_memory.catalog.models import (
 )
 from harbor_ledger_memory.domain.models import ParseDiagnostic, ParsedNote
 from harbor_ledger_memory.services.activity import ActivityService, graph_refs
+from harbor_ledger_memory.services.claims import supersede_claims_for_note
 from harbor_ledger_memory.services.embeddings import (
     EmbeddingService,
     RemoteEmbeddingService,
@@ -400,6 +401,9 @@ class ScanService:
                     reason="deleted",
                     archived_at=archived_at,
                 )
+            # The note no longer asserts anything; its claims stop being
+            # asserted too (supersede-not-delete, no successor).
+            supersede_claims_for_note(session, path, at=archived_at)
         # Snapshot the projection topology before the catalog is cleared so
         # the structural delta (links/containment) can be computed explicitly
         # after the new catalog is committed.

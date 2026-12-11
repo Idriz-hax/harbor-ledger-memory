@@ -119,6 +119,39 @@ class NoteVersion(Base):
     archived_at: Mapped[str] = mapped_column(String(128), nullable=False, default="")
 
 
+class Claim(Base):
+    """One bi-temporal claim extracted from a note (bi-temporal phase 2a).
+
+    Claims are supersede-not-delete ledger rows, like ``NoteVersion``:
+    no foreign key to ``notes``, so they survive catalog clears and
+    rebuilds.  World time (``valid_from``/``valid_until``) records when
+    the asserted fact was in force; transaction time (``asserted_at``
+    and the supersession timestamps) records when HLM learned or lost
+    it.  At most one ``active`` claim exists per
+    ``(note_path, predicate)``; reconciliation enforces that invariant.
+    """
+
+    __tablename__ = "claims"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    note_path: Mapped[str] = mapped_column(PosixPathType(), nullable=False, index=True)
+    subject: Mapped[str] = mapped_column(PosixPathType(), nullable=False)
+    predicate: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    claim_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    valid_from: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    valid_until: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    asserted_at: Mapped[str] = mapped_column(String(128), nullable=False)
+    superseded_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="active", index=True
+    )
+    source: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="frontmatter"
+    )
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+
+
 class Link(Base):
     """One outgoing link identity retained by the catalog."""
 

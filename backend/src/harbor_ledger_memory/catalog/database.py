@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast
 
@@ -21,6 +21,7 @@ from harbor_ledger_memory.catalog.models import (
     NoteVersion,
 )
 from harbor_ledger_memory.domain.models import ParsedNote, Wikilink
+from harbor_ledger_memory.services.claims import reconcile_claims
 from harbor_ledger_memory.vault.temporal import version_valid_from
 
 CatalogSession = sessionmaker[Session](class_=Session, expire_on_commit=False)
@@ -180,6 +181,15 @@ def persist_parsed_note(
                 line=diagnostic.line,
             )
         )
+    # Bi-temporal phase 2a: keep the note's deterministic claims in sync
+    # with its frontmatter.  Supersede-not-delete; the original
+    # asserted_at survives while a claim's value is unchanged.
+    reconcile_claims(
+        session,
+        path,
+        frontmatter,
+        asserted_at=note.scan_timestamp or datetime.now(UTC).isoformat(),
+    )
     return note
 
 

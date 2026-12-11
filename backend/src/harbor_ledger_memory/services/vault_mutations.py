@@ -24,6 +24,7 @@ from harbor_ledger_memory.catalog.models import MemoryWriteProposal, Note
 from harbor_ledger_memory.config import FolderAccess, Settings
 from harbor_ledger_memory.services.access import AccessPolicy
 from harbor_ledger_memory.services.activity import ActivityService, graph_refs
+from harbor_ledger_memory.services.claims import claim_contradictions
 from harbor_ledger_memory.services.live_traversal import (
     NullLiveTraversalPublisher,
     TraversalEvent,
@@ -1431,7 +1432,7 @@ class VaultMutationService:
             )
 
         if requested_operation == "mkdir":
-            return MemoryWriteProposal(
+            proposal = MemoryWriteProposal(
                 path=identity.as_posix(),
                 content=content,
                 operation="mkdir",
@@ -1439,36 +1440,49 @@ class VaultMutationService:
                 rule_access=access.value,
                 requested_at=_now(),
             )
-
-        expected_source_hash: str | None = None
-        base_diff: str | None = None
-        try:
-            snapshot = self.boundary.read_file(identity)
-            expected_source_hash = hashlib.sha256(snapshot.content).hexdigest()
+        else:
+            expected_source_hash: str | None = None
+            base_diff: str | None = None
             try:
-                base_diff = proposal_diff(
-                    identity.as_posix(), snapshot.content.decode("utf-8"), content
+                snapshot = self.boundary.read_file(identity)
+                expected_source_hash = hashlib.sha256(snapshot.content).hexdigest()
+                try:
+                    base_diff = proposal_diff(
+                        identity.as_posix(), snapshot.content.decode("utf-8"), content
+                    )
+                except UnicodeDecodeError:
+                    base_diff = None
+                operation = "update"
+            except VaultPathError:
+                # File not on disk — check catalog for previously indexed note
+                existing_note = self._session.scalar(
+                    select(Note).where(Note.path == identity.as_posix())
                 )
-            except UnicodeDecodeError:
-                base_diff = None
-            operation = "update"
-        except VaultPathError:
-            # File not on disk — check catalog for previously indexed note
-            existing_note = self._session.scalar(
-                select(Note).where(Note.path == identity.as_posix())
-            )
-            operation = "update" if existing_note is not None else "create"
+                operation = "update" if existing_note is not None else "create"
 
-        return MemoryWriteProposal(
-            path=identity.as_posix(),
-            content=content,
-            operation=operation,
-            status=STATUS_PENDING,
-            rule_access=access.value,
-            requested_at=_now(),
-            expected_source_hash=expected_source_hash,
-            base_diff=base_diff,
+            proposal = MemoryWriteProposal(
+                path=identity.as_posix(),
+                content=content,
+                operation=operation,
+                status=STATUS_PENDING,
+                rule_access=access.value,
+                requested_at=_now(),
+                expected_source_hash=expected_source_hash,
+                base_diff=base_diff,
+            )
+
+        # Bi-temporal phase 2a: approve-queue contradiction annotation.
+        # Advisory only — the human decides (design decision 2). Claims
+        # themselves stay queryable through the claims table.
+        contradictions = claim_contradictions(
+            self._session, identity.as_posix(), content
         )
+        if contradictions:
+            proposal.proposal_data = {
+                **(proposal.proposal_data or {}),
+                "contradictions": contradictions,
+            }
+        return proposal
 
     def _record_denied(
         self,
