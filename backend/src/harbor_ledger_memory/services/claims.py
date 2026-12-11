@@ -265,6 +265,7 @@ def reconcile_claims(
             current.status = "superseded"
             current.valid_until = asserted_at
             current.superseded_by = successor.id
+            current.superseded_at = asserted_at
             by_predicate[spec.predicate] = successor
             results.append(successor)
 
@@ -273,6 +274,7 @@ def reconcile_claims(
         if current.predicate not in spec_predicates:
             current.status = "superseded"
             current.valid_until = asserted_at
+            current.superseded_at = asserted_at
 
     session.flush()
     return tuple(results)
@@ -293,6 +295,7 @@ def supersede_claims_for_note(session: Session, path: str, *, at: str) -> int:
     for claim in active:
         claim.status = "superseded"
         claim.valid_until = at
+        claim.superseded_at = at
     session.flush()
     return len(active)
 

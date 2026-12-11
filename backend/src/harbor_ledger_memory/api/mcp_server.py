@@ -33,6 +33,7 @@ from harbor_ledger_memory.graph.builder import GraphBuilder
 from harbor_ledger_memory.services.access import AccessPolicy
 from harbor_ledger_memory.services.activity import ActivityService
 from harbor_ledger_memory.services.consolidation import ConsolidationService
+from harbor_ledger_memory.services.digest import change_digest as compute_change_digest
 from harbor_ledger_memory.services.live_traversal import LiveTraversalPublisher
 from harbor_ledger_memory.services.maintenance import (
     MaintenanceLLMError,
@@ -839,6 +840,63 @@ def build_mcp_server(
         )
 
     @mcp.tool()
+    def change_digest(since: str, limit: int = 50) -> str:  # pyright: ignore[reportUnusedFunction]
+        """Return a "what changed" digest: corpus changes plus claim supersessions.
+
+        Args:
+            since: Point in time, ISO-8601 (e.g. ``2026-12-01`` or
+                ``2026-12-01T09:00:00``).
+            limit: Maximum number of digest entries to return
+                (default 50).
+
+        Returns:
+            JSON with the entries, each labelled with a ``kind``:
+            ``created`` / ``superseded`` (note-level corpus changes,
+            same semantics as ``corpus_changes``) or
+            ``claim_superseded`` (a fact the corpus stopped asserting
+            within the window, with predicate, value and source).
+            ``truncated`` flags qualifying changes beyond the limit.
+            Entries carry path and a human-readable detail, not
+            content — follow up with ``note_history`` or ``read_note``
+            for text.  The digest is the feed for continuity briefs
+            and session-start reviews.  Unparseable instants raise a
+            tool error.
+        """
+        scope = _scope()
+        engine, session = _open_session()
+        try:
+            try:
+                digest = compute_change_digest(session, since, limit=limit)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+        finally:
+            session.close()
+            engine.dispose()
+        activity_service.record(
+            "memory_access",
+            {
+                "action": "change_digest",
+                "since": since,
+                "tool": "change_digest",
+                "scope_kind": scope.scope_kind,
+                "scope_id": scope.scope_id,
+            },
+        )
+        return json.dumps(
+            {
+                "since": since,
+                "entries": [
+                    {"path": entry.path, "kind": entry.kind, "detail": entry.detail}
+                    for entry in digest.entries
+                ],
+                "count": len(digest.entries),
+                "truncated": digest.truncated,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    @mcp.tool()
     def scan() -> str:  # pyright: ignore[reportUnusedFunction]
         """Rebuild the catalog with a full vault scan.
 
@@ -997,7 +1055,9 @@ def build_mcp_server(
 
         Args:
             trigger: "session_start" for vault changes since this scope was
-                last active, or "mark_retrigger" for notes adjacent to the
+                last active, "changes" for the corpus digest (created,
+                superseded and claim-superseded entries since the scope
+                watermark), or "mark_retrigger" for notes adjacent to the
                 scope's pinned marks (requires ``query``).
             query: Retrieval query for the mark_retrigger trigger.
 
@@ -1007,10 +1067,10 @@ def build_mcp_server(
             item list means nothing changed, there are no pins, or the
             per-scope cooldown suppresses repeat surfacing.
         """
-        if trigger not in {"session_start", "mark_retrigger"}:
+        if trigger not in {"session_start", "mark_retrigger", "changes"}:
             raise ToolError(
-                f"unknown trigger '{trigger}': expected 'session_start' "
-                "or 'mark_retrigger'"
+                f"unknown trigger '{trigger}': expected 'session_start', "
+                "'mark_retrigger' or 'changes'"
             )
         policy = _policy()
         scope = _scope()

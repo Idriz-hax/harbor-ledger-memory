@@ -143,6 +143,7 @@ class Claim(Base):
     valid_until: Mapped[str | None] = mapped_column(String(128), nullable=True)
     asserted_at: Mapped[str] = mapped_column(String(128), nullable=False)
     superseded_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    superseded_at: Mapped[str | None] = mapped_column(String(128), nullable=True)
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="active", index=True
     )

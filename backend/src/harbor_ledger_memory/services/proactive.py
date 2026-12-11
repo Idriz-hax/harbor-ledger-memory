@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from harbor_ledger_memory.catalog.models import ActivityEvent
 from harbor_ledger_memory.services.activity import ActivityService
+from harbor_ledger_memory.services.digest import change_digest
 from harbor_ledger_memory.services.memory_marks import (
     MemoryMarkScope,
     MemoryMarkService,
@@ -38,7 +39,7 @@ from harbor_ledger_memory.services.retrieval import HybridRetrievalService
 
 MAX_ITEMS = 5
 DEFAULT_COOLDOWN = timedelta(hours=1)
-TRIGGERS = frozenset({"session_start", "mark_retrigger"})
+TRIGGERS = frozenset({"session_start", "mark_retrigger", "changes"})
 SURFACED_EVENT = "proactive_surfaced"
 
 
@@ -124,6 +125,9 @@ class ProactiveSurfacingService:
         watermark = self._watermark(scope)
         if trigger == "session_start":
             items, candidate_watermark = self._session_start(scope, watermark)
+        elif trigger == "changes":
+            items = self._changes(scope, watermark)
+            candidate_watermark = watermark
         else:
             items = self._mark_retrigger(scope, query)
             candidate_watermark = watermark
@@ -199,6 +203,44 @@ class ProactiveSurfacingService:
                 if isinstance(value, list):
                     return _string_list(cast(list[object], value))
         return []
+
+    # -- changes -----------------------------------------------------------
+
+    def _changes(
+        self, scope: MemoryMarkScope, watermark: datetime | None
+    ) -> list[ProactiveItem]:
+        """Surface corpus changes and claim supersessions since the watermark.
+
+        The feed is :func:`change_digest` — the "what changed" digest —
+        so the items carry the full corpus picture (created, superseded
+        and claim-superseded), not just scan-touched paths.  Quiet by
+        construction: no watermark surfaces nothing.  Like
+        ``mark_retrigger``, this trigger does not advance the
+        watermark: the same window stays re-readable once the
+        per-scope cooldown expires.
+        """
+        if watermark is None:
+            return []
+        digest = change_digest(
+            self._session, watermark.isoformat(), limit=MAX_ITEMS * 4
+        )
+        items: list[ProactiveItem] = []
+        seen: set[tuple[str, str]] = set()
+        for entry in digest.entries:
+            key = (entry.path, entry.kind)
+            if key in seen or not self._can_read(entry.path):
+                continue
+            seen.add(key)
+            items.append(
+                ProactiveItem(
+                    path=entry.path,
+                    trigger_kind="changes",
+                    evidence=entry.detail,
+                )
+            )
+            if len(items) >= MAX_ITEMS:
+                break
+        return items
 
     # -- mark_retrigger ----------------------------------------------------
 
