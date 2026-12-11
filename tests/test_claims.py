@@ -334,6 +334,175 @@ def test_full_scan_change_supersedes_claim_across_clear(tmp_path: Path) -> None:
         session.close()
 
 
+# ---------------------------------------------------------------------------
+# Phase 2b: the maintenance-LLM tier (frontmatter ``claims:`` blocks)
+# ---------------------------------------------------------------------------
+
+
+LLM_CLAIMS_BLOCK = FrozenDict(
+    {
+        "claims": [
+            {
+                "subject": "printer hot end",
+                "predicate": "Hot End Temperature",
+                "value": "230 degrees",
+                "claim_text": "The hot end runs at 230 degrees.",
+                "valid_from": "2026-02-01",
+                "confidence": 0.9,
+            },
+            {
+                "subject": "heated bed",
+                "predicate": "bed_temperature",
+                "value": "80 degrees",
+            },
+        ]
+    }
+)
+
+
+def test_llm_tier_extracts_claims_block() -> None:
+    fm = Frontmatter(status="active", extra=LLM_CLAIMS_BLOCK)
+    specs = extract_claim_specs("AI/printer.md", fm)
+    llm_specs = [spec for spec in specs if spec.source == "maintenance-llm"]
+    assert len(llm_specs) == 2
+    hot = llm_specs[0]
+    assert hot.subject == "printer hot end"
+    # Predicates are lower-cased here; the maintenance side writes
+    # already-underscored predicates, so no further normalisation.
+    assert hot.predicate == "hot end temperature"
+    assert hot.value == "230 degrees"
+    assert hot.claim_text == "The hot end runs at 230 degrees."
+    assert hot.valid_from == "2026-02-01"
+    assert hot.confidence == 0.9
+    # The deterministic tier is untouched by the block.
+    deterministic = [spec for spec in specs if spec.source == "frontmatter"]
+    assert all(spec.confidence is None for spec in deterministic)
+
+
+def test_llm_tier_drops_malformed_entries() -> None:
+    fm = Frontmatter(
+        extra=FrozenDict(
+            {
+                "claims": [
+                    "not-a-dict",
+                    {"predicate": "orphan"},  # no value
+                    {"value": "orphan"},  # no predicate
+                    {"predicate": "  Bed Temp  ", "value": " 80 "},
+                ]
+            }
+        )
+    )
+    specs = extract_claim_specs("AI/printer.md", fm)
+    assert len(specs) == 1
+    spec = specs[0]
+    assert spec.predicate == "bed temp"
+    assert spec.value == "80"
+    # Missing subject falls back to the note path; missing claim_text is
+    # derived deterministically.
+    assert spec.subject == "AI/printer.md"
+    assert spec.claim_text == "bed temp: 80"
+    assert spec.source == "maintenance-llm"
+
+
+def test_llm_tier_default_confidence_and_derived_valid_from(tmp_path: Path) -> None:
+    session, engine = make_session(tmp_path)
+    try:
+        # No confidence reported: the moderate default lands, not 1.0.
+        fm = Frontmatter(
+            status="draft",
+            created="2026-01-01",
+            updated="2026-01-01",
+            extra=FrozenDict(
+                {
+                    "claims": [
+                        {
+                            "subject": "curing time",
+                            "predicate": "curing_time",
+                            "value": "10 minutes",
+                        }
+                    ]
+                }
+            ),
+        )
+        reconcile_claims(session, "AI/printer.md", fm, asserted_at=T1)
+        rows = claims_for(session, "AI/printer.md")
+        by_predicate = {row.predicate: row for row in rows}
+        llm_claim = by_predicate["curing_time"]
+        assert llm_claim.source == "maintenance-llm"
+        assert llm_claim.confidence == 0.7
+        # No explicit valid_from: the derived world time is used.
+        assert llm_claim.valid_from == "2026-01-01T00:00:00+00:00"
+        # The deterministic tier still lands at full confidence.
+        assert by_predicate["status"].confidence == 1.0
+        assert by_predicate["status"].source == "frontmatter"
+    finally:
+        engine.dispose()
+
+
+def test_llm_tier_supersedes_deterministic_claim(tmp_path: Path) -> None:
+    session, engine = make_session(tmp_path)
+    try:
+        fm = Frontmatter(
+            status="draft",
+            created="2026-01-01",
+            updated="2026-01-01",
+            extra=FrozenDict(
+                {
+                    "claims": [
+                        {
+                            "subject": "AI/printer.md",
+                            "predicate": "status",
+                            "value": "archived",
+                        }
+                    ]
+                }
+            ),
+        )
+        reconcile_claims(session, "AI/printer.md", fm, asserted_at=T1)
+        rows = claims_for(session, "AI/printer.md")
+        by_status = [row for row in rows if row.predicate == "status"]
+        assert len(by_status) == 2
+        # The LLM tier lands last, so it supersedes the deterministic one.
+        old, new = by_status
+        assert old.source == "frontmatter" and old.status == "superseded"
+        assert new.source == "maintenance-llm" and new.status == "active"
+        assert new.value == "archived"
+        assert old.superseded_by == new.id
+    finally:
+        engine.dispose()
+
+
+def test_full_scan_extracts_llm_claims(tmp_path: Path) -> None:
+    note = """---
+type: note
+created: 2026-01-01
+updated: 2026-01-01
+status: active
+claims:
+- subject: printer hot end
+  predicate: hot_end_temperature
+  value: 230 degrees
+  confidence: 0.9
+---
+# Printer
+
+The hot end runs at 230 degrees.
+"""
+    vault = make_vault(tmp_path, {"AI/printer.md": note})
+    service, session = make_scan(vault)
+    try:
+        service.full_scan()
+        rows = claims_for(session, "AI/printer.md")
+        llm_rows = [row for row in rows if row.source == "maintenance-llm"]
+        assert len(llm_rows) == 1
+        assert llm_rows[0].predicate == "hot_end_temperature"
+        assert llm_rows[0].value == "230 degrees"
+        assert llm_rows[0].confidence == 0.9
+        assert llm_rows[0].status == "active"
+    finally:
+        session.close()
+
+
 def test_full_scan_deletion_supersedes_claims(tmp_path: Path) -> None:
     vault = make_vault(tmp_path, {"AI/printer.md": NOTE_V1})
     service, session = make_scan(vault)

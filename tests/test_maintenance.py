@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
 from harbor_ledger_memory.catalog.database import CatalogSession, create_database
-from harbor_ledger_memory.catalog.models import MemoryWriteProposal, Note
+from harbor_ledger_memory.catalog.models import Claim, MemoryWriteProposal, Note
 from harbor_ledger_memory.cli import app
 from harbor_ledger_memory.config import (
     FolderAccess,
@@ -1103,3 +1103,252 @@ def test_api_maintenance_unconfigured_conflict(tmp_path: Path) -> None:
         tidy = client.post("/api/v1/maintenance/tidy", json={})
         assert tidy.status_code == 409
         assert "not configured" in tidy.json()["detail"]
+        claims = client.post("/api/v1/maintenance/claims", json={})
+        assert claims.status_code == 409
+        assert "not configured" in claims.json()["detail"]
+
+
+# ----------------------------------------------------------------------
+# Phase 2b: the claims mode (LLM claim extraction)
+# ----------------------------------------------------------------------
+
+
+_CLAIMS_RESPONSE = json.dumps(
+    {
+        "claims": [
+            {
+                "path": "AI/print-baseline.md",
+                "subject": "printer hot end",
+                "predicate": "Hot End Temperature",
+                "value": "230 degrees",
+                "claim_text": "The hot end runs at 230 degrees.",
+                "confidence": 0.9,
+            }
+        ]
+    }
+)
+
+
+def test_claims_mode_proposes_claims_block(tmp_path: Path) -> None:
+    _vault(tmp_path)
+    llm = _ScriptedLLM(_CLAIMS_RESPONSE)
+    harness = _Harness(tmp_path, llm)
+    try:
+        report = harness.service.claims()
+
+        assert report.mode == "claims"
+        assert report.reviewed == 4  # 3 content notes + the index note
+        assert report.proposed == 1
+        assert report.applied == 0
+        assert report.denied == 0
+        assert report.skipped == 0
+
+        proposal = harness.proposals("AI/print-baseline.md")
+        assert len(proposal) == 1
+        assert proposal[0].status == "pending"
+        data = proposal[0].proposal_data or {}
+        assert data["kind"] == "maintenance-claims"
+        assert data["claims"][0]["predicate"] == "hot_end_temperature"
+        assert data["claims"][0]["confidence"] == 0.9
+        # The proposed content carries the frontmatter claims block and
+        # keeps the original body.
+        assert "claims:" in proposal[0].content
+        assert "hot_end_temperature" in proposal[0].content
+        assert "two hundred thirty" in proposal[0].content
+
+        # The prompt carried the system prompt plus the note listing.
+        assert len(llm.requests) == 1
+        assert llm.requests[0][0]["role"] == "system"
+        assert "AI/print-baseline.md" in llm.requests[0][1]["content"]
+    finally:
+        harness.close()
+
+
+def test_claims_dry_run_writes_nothing(tmp_path: Path) -> None:
+    _vault(tmp_path)
+    llm = _ScriptedLLM(_CLAIMS_RESPONSE)
+    harness = _Harness(tmp_path, llm)
+    try:
+        report = harness.service.claims(dry_run=True)
+
+        assert report.dry_run is True
+        assert report.proposed == 0
+        assert report.applied == 0
+        assert [c.status for c in report.changes] == ["planned"]
+        assert harness.proposals() == []
+    finally:
+        harness.close()
+
+
+def test_claims_annotates_contradictions_without_blocking(tmp_path: Path) -> None:
+    # The scan already reconciled ``status: active`` for this note; an
+    # LLM claim on the same subject and predicate with a different value
+    # must be annotated, not blocked (design note decision 2).
+    _vault(tmp_path)
+    llm = _ScriptedLLM(
+        json.dumps(
+            {
+                "claims": [
+                    {
+                        "path": "AI/print-baseline.md",
+                        "subject": "AI/print-baseline.md",
+                        "predicate": "status",
+                        "value": "archived",
+                    }
+                ]
+            }
+        )
+    )
+    harness = _Harness(tmp_path, llm)
+    try:
+        report = harness.service.claims()
+
+        assert report.proposed == 1
+        proposal = harness.proposals("AI/print-baseline.md")
+        assert len(proposal) == 1
+        data = proposal[0].proposal_data or {}
+        contradictions = data["contradictions"]
+        assert len(contradictions) == 1
+        annotation = contradictions[0]
+        assert annotation["predicate"] == "status"
+        assert annotation["current_value"] == "active"
+        assert annotation["proposed_value"] == "archived"
+        assert annotation["cross_note"] is False
+    finally:
+        harness.close()
+
+
+def test_claims_skips_invalid_entries(tmp_path: Path) -> None:
+    _vault(tmp_path)
+    llm = _ScriptedLLM(
+        json.dumps(
+            {
+                "claims": [
+                    # Unknown path.
+                    {
+                        "path": "AI/invented.md",
+                        "subject": "x",
+                        "predicate": "y",
+                        "value": "z",
+                    },
+                    # Missing value.
+                    {"path": "AI/INDEX.md", "subject": "x", "predicate": "y"},
+                    # Valid entry, then a duplicate subject/predicate.
+                    {
+                        "path": "AI/resin-curing.md",
+                        "subject": "wash cycle",
+                        "predicate": "duration",
+                        "value": "10 minutes",
+                    },
+                    {
+                        "path": "AI/resin-curing.md",
+                        "subject": "wash cycle",
+                        "predicate": "duration",
+                        "value": "5 minutes",
+                    },
+                ]
+            }
+        )
+    )
+    harness = _Harness(tmp_path, llm)
+    try:
+        report = harness.service.claims()
+
+        assert report.skipped == 3
+        assert report.proposed == 1
+        assert harness.proposals("AI/invented.md") == []
+        assert harness.proposals("AI/INDEX.md") == []
+        assert len(harness.proposals("AI/resin-curing.md")) == 1
+    finally:
+        harness.close()
+
+
+def test_claims_auto_write_applies_and_reconciles(tmp_path: Path) -> None:
+    # End-to-end: the applied write's frontmatter claims block is
+    # reconciled into the claims ledger by the deferred scan.
+    _vault(tmp_path)
+    llm = _ScriptedLLM(_CLAIMS_RESPONSE)
+    harness = _Harness(tmp_path, llm, access=FolderAccess.AUTO_WRITE)
+    try:
+        report = harness.service.claims()
+
+        assert report.applied == 1
+        assert report.proposed == 0
+        rows = list(
+            harness.session.scalars(
+                select(Claim).where(
+                    Claim.note_path == "AI/print-baseline.md",
+                    Claim.source == "maintenance-llm",
+                )
+            ).all()
+        )
+        assert len(rows) == 1
+        assert rows[0].predicate == "hot_end_temperature"
+        assert rows[0].value == "230 degrees"
+        assert rows[0].confidence == 0.9
+        assert rows[0].status == "active"
+        # The vault file itself carries the block.
+        assert "hot_end_temperature" in (
+            tmp_path / "AI" / "print-baseline.md"
+        ).read_text(encoding="utf-8")
+    finally:
+        harness.close()
+
+
+def test_api_claims_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from harbor_ledger_memory.api.app import create_app
+    from harbor_ledger_memory.config import ApiSettings
+    from harbor_ledger_memory.services import maintenance as module
+
+    _vault(tmp_path)
+    settings = Settings(
+        vault_path=tmp_path,
+        index_root=PurePosixPath("AI"),
+        database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
+        api=ApiSettings(enabled=True),
+        folder_rules=(
+            FolderRule(path=PurePosixPath("AI"), access=FolderAccess.AUTO_WRITE),
+        ),
+        maintenance=MaintenanceSettings(
+            llm_base_url="http://localhost:8000/v1", llm_model="stub-model"
+        ),
+    )
+    engine = create_database(settings.database_url)
+    session: Session = CatalogSession(bind=engine)
+    try:
+        ScanService(VaultBoundary(settings), session).full_scan()
+    finally:
+        session.close()
+        engine.dispose()
+
+    monkeypatch.setattr(
+        module.urllib.request,
+        "urlopen",
+        lambda request, timeout=0: _FakeResponse(_chat_body(_CLAIMS_RESPONSE)),
+    )
+
+    app = create_app(settings)
+    import uuid
+
+    token = app.state.token_service.create(
+        f"claims-{uuid.uuid4().hex}",
+        rules=[FolderRule(path=PurePosixPath("AI"), access=FolderAccess.AUTO_WRITE)],
+        admin=True,
+        agent_principal="merlin",
+    ).plaintext
+    with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as client:
+        response = client.post(
+            "/api/v1/maintenance/claims", json={"dry_run": True, "max_notes": 5}
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["mode"] == "claims"
+        assert payload["dry_run"] is True
+        assert payload["reviewed"] >= 1
+        assert any(
+            change["action"] == "claims" for change in payload["changes"]
+        )

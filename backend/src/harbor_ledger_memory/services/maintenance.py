@@ -5,6 +5,9 @@ endpoint and uses it for its own upkeep:
 
 * ``tidy``    — review a bounded set of catalog notes and propose merges
   of near-duplicates, tombstones of stale facts, and structural rewrites;
+* ``claims``  — extract sentence-level factual claims from note bodies
+  (bi-temporal claim layer phase 2b) and write them back as frontmatter
+  ``claims:`` blocks, annotating contradictions against active claims;
 * ``distill`` — extract durable lessons/memories from a chat transcript
   or arbitrary text and store them as notes, optionally scoped to one
   agent under ``AgentPrivate/<agent>/``.
@@ -41,13 +44,18 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any, Protocol, cast
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from harbor_ledger_memory.catalog.models import MemoryWriteProposal, Note
+from harbor_ledger_memory.catalog.models import (
+    Claim,
+    MemoryWriteProposal,
+    Note,
+)
 from harbor_ledger_memory.config import FolderAccess, FolderRule, Settings
 from harbor_ledger_memory.services.access import AccessPolicy
 from harbor_ledger_memory.services.activity import ActivityService
+from harbor_ledger_memory.services.claims import LLM_CLAIM_MAX_TEXT_CHARS
 from harbor_ledger_memory.services.vault_mutations import (
     STATUS_APPLIED,
     STATUS_PENDING,
@@ -77,6 +85,10 @@ MAX_INPUT_CHARS = 65_536
 MAX_CONTENT_CHARS = 65_536
 # Per-note body excerpt included in the tidy prompt.
 CANDIDATE_BODY_CHARS = 600
+# Per-note body excerpt included in the claims prompt: sentence-level
+# extraction needs real sentences, so it reads far more of the body than
+# the tidy pass does.
+CLAIM_BODY_CHARS = 4000
 
 _TIDY_SYSTEM_PROMPT = """\
 You are the maintenance pass of Harbor Ledger Memory, a memory service over
@@ -120,6 +132,39 @@ sentences, self-contained, no conversational references), and optionally a
 Respond with ONLY a JSON object of the form:
 {"memories": [{"title": "...", "content": "...", "tags": ["..."]}]}
 An empty list is a valid answer when nothing durable is present.
+"""
+
+_CLAIMS_SYSTEM_PROMPT = """\
+You are the claim-extraction pass of Harbor Ledger Memory, a memory
+service over an Obsidian vault. You review the notes listed in the user
+message and extract the factual claims each note asserts as structured
+triples.
+
+Each claim:
+- "subject": the entity the fact is about — a short noun phrase (e.g.
+  "hlm-release", "print-baseline"), not a sentence.
+- "predicate": a short lowercase snake_case key for the fact (e.g.
+  "version", "owner", "deadline", "temperature_baseline").
+- "value": the value of the fact, kept as close to the note's wording
+  as possible and short.
+- "claim_text": a verbatim sentence or span of the note's body that
+  supports the claim.
+- "valid_from": an ISO date (YYYY-MM-DD) when the fact became true, or
+  null when the note does not say.
+- "confidence": 0.0-1.0, your confidence that the note asserts this fact.
+
+Rules:
+- Only facts the note explicitly states; no inference, no outside
+  knowledge.
+- Skip frontmatter-derived facts (status, parent, tags, decisions) —
+  another pass already covers those.
+- Prefer few, high-confidence claims; at most 5 per note. An empty list
+  is a valid answer.
+
+Respond with ONLY a JSON object of the form:
+{"claims": [{"path": "...", "subject": "...", "predicate": "...",
+             "value": "...", "claim_text": "...", "valid_from": "...",
+             "confidence": 0.0}]}
 """
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*\})\s*```", re.DOTALL)
@@ -510,6 +555,94 @@ class MaintenanceService:
             changes=tuple(changes),
         )
 
+    def claims(
+        self,
+        policy: AccessPolicy | None = None,
+        *,
+        dry_run: bool = False,
+        max_notes: int | None = None,
+    ) -> MaintenanceReport:
+        """Extract sentence-level claims from catalog notes via the LLM.
+
+        Phase 2b of the bi-temporal claim layer.  Each note's extracted
+        claims are written back as a frontmatter ``claims:`` block
+        through the normal proposal queue; once applied, the next scan
+        reconciles the block into the claims ledger with source
+        ``maintenance-llm`` (services.claims).  Contradictions against
+        active claims — same subject and predicate, different value, on
+        the same or another note — are annotated on the proposal, never
+        blocking: the human decides (design note decision 2).
+        """
+        effective_policy = policy if policy is not None else self._system_policy(None)
+        limit = _bounded_limit(max_notes, self._max_notes_per_run)
+        candidates = self._load_candidates(
+            limit, effective_policy, body_chars=CLAIM_BODY_CHARS
+        )
+        if not candidates:
+            return MaintenanceReport(mode="claims", dry_run=dry_run, reviewed=0)
+        entries = self._ask_claims(candidates, limit)
+        writes, skipped_changes, skipped = self._plan_claims(entries, limit)
+        changes: list[MaintenanceChange] = list(skipped_changes)
+        if dry_run:
+            for path, _content, action, data in writes:
+                claims = data.get("claims")
+                count = (
+                    len(cast("list[Any]", claims)) if isinstance(claims, list) else 0
+                )
+                changes.append(
+                    MaintenanceChange(
+                        path=path,
+                        action=action,
+                        status="planned",
+                        detail=f"{count} claim(s)",
+                    )
+                )
+            return self._report("claims", True, len(candidates), changes)
+        proposed = applied = denied = 0
+        with self._mutations.deferred_scans():
+            for path, content, action, data in writes:
+                try:
+                    proposal = self._mutations.request(
+                        path, content, policy=effective_policy
+                    )
+                except VaultWriteDenied as exc:
+                    denied += 1
+                    changes.append(
+                        MaintenanceChange(
+                            path=path,
+                            action=action,
+                            status="denied",
+                            detail=str(exc),
+                        )
+                    )
+                    logger.info("maintenance claims denied %s (%s)", path, exc)
+                    continue
+                proposal.proposal_data = dict(data)
+                self._session.commit()
+                reason = str(data.get("reason", ""))
+                if proposal.status == STATUS_APPLIED:
+                    applied += 1
+                    status = "applied"
+                else:
+                    proposed += 1
+                    status = "proposed"
+                changes.append(
+                    MaintenanceChange(
+                        path=path, action=action, status=status, detail=reason
+                    )
+                )
+                logger.info("maintenance claims %s %s (%s)", status, path, reason)
+        return MaintenanceReport(
+            mode="claims",
+            dry_run=False,
+            reviewed=len(candidates),
+            proposed=proposed,
+            applied=applied,
+            denied=denied,
+            skipped=skipped,
+            changes=tuple(changes),
+        )
+
     def distill(
         self,
         text: str,
@@ -710,7 +843,11 @@ class MaintenanceService:
         )
 
     def _load_candidates(
-        self, limit: int, policy: AccessPolicy | None = None
+        self,
+        limit: int,
+        policy: AccessPolicy | None = None,
+        *,
+        body_chars: int = CANDIDATE_BODY_CHARS,
     ) -> list[dict[str, str]]:
         """Load up to ``limit`` catalog notes as prompt candidates.
 
@@ -730,17 +867,31 @@ class MaintenanceService:
             frontmatter = self._frontmatter(note)
             status = str(frontmatter.get("status") or note.status or "")
             summary = str(note.summary or "")[:300] or _first_line(note.content)
+            existing = self._existing_claims(frontmatter)
             rows.append(
                 {
                     "path": note.path,
                     "status": status,
                     "summary": summary,
-                    "excerpt": note.content[:CANDIDATE_BODY_CHARS],
+                    "excerpt": note.content[:body_chars],
+                    "claims": json.dumps(existing) if existing else "none",
                 }
             )
             if len(rows) >= limit:
                 break
         return rows
+
+    @staticmethod
+    def _existing_claims(frontmatter: dict[str, Any]) -> list[dict[str, Any]]:
+        """The note's current ``claims:`` block entries, fully typed."""
+        claims = frontmatter.get("claims")
+        if not isinstance(claims, list):
+            return []
+        return [
+            cast(dict[str, Any], item)
+            for item in cast("list[Any]", claims)
+            if isinstance(item, dict)
+        ]
 
     def _pending_tidy_paths(self) -> set[str]:
         """Paths with a non-terminal maintenance proposal already queued."""
@@ -909,6 +1060,244 @@ class MaintenanceService:
                     )
                 )
         return writes, skipped_changes, skipped
+
+    def _ask_claims(
+        self, candidates: list[dict[str, str]], limit: int
+    ) -> list[dict[str, Any]]:
+        listing = "\n\n".join(
+            f"### {row['path']}\nstatus: {row['status']}\n"
+            f"existing claims: {row['claims']}\nbody: {row['excerpt']}"
+            for row in candidates
+        )
+        user = (
+            f"Extract factual claims from these {len(candidates)} notes; at "
+            f"most {limit * 5} claims total:\n\n{listing}"
+        )
+        content = self._llm.complete(
+            [
+                {"role": "system", "content": _CLAIMS_SYSTEM_PROMPT},
+                {"role": "user", "content": user},
+            ]
+        )
+        payload = _extract_json(content)
+        claims = payload.get("claims")
+        if not isinstance(claims, list):
+            raise MaintenanceLLMError(
+                "maintenance claims response has no 'claims' list"
+            )
+        return _dict_list(claims)[: limit * 5]
+
+    def _plan_claims(
+        self, entries: list[dict[str, Any]], limit: int
+    ) -> tuple[
+        list[tuple[str, str, str, dict[str, Any]]],
+        list[MaintenanceChange],
+        int,
+    ]:
+        """Validate LLM claims and build one write queue entry per note.
+
+        Returns ``(writes, skipped_changes, skipped_count)`` where each
+        write is ``(path, content, action, proposal_data)`` — the same
+        shape ``_plan_tidy`` produces, so the write loop is shared.
+        """
+        known_paths = {
+            str(path) for path in self._session.scalars(select(Note.path)).all()
+        }
+        by_path: dict[str, list[dict[str, Any]]] = {}
+        skipped_changes: list[MaintenanceChange] = []
+        skipped = 0
+        for entry in entries[: limit * 5]:
+            path = entry.get("path")
+            subject = entry.get("subject")
+            predicate = entry.get("predicate")
+            value = entry.get("value")
+            predicate_key = (
+                predicate.strip().lower().replace(" ", "_")
+                if isinstance(predicate, str)
+                else ""
+            )
+            if (
+                not isinstance(path, str)
+                or path not in known_paths
+                or not isinstance(subject, str)
+                or not subject.strip()
+                or not predicate_key
+                or not isinstance(value, str)
+                or not value.strip()
+            ):
+                skipped += 1
+                skipped_changes.append(
+                    MaintenanceChange(
+                        path=str(path),
+                        action="claims",
+                        status="skipped",
+                        detail="invalid claim entry",
+                    )
+                )
+                continue
+            confidence = entry.get("confidence")
+            normalized = {
+                "subject": subject.strip()[:200],
+                "predicate": predicate_key[:128],
+                "value": value.strip()[:512],
+                "claim_text": (
+                    entry["claim_text"].strip()[:LLM_CLAIM_MAX_TEXT_CHARS]
+                    if isinstance(entry.get("claim_text"), str)
+                    and entry["claim_text"].strip()
+                    else f"{predicate_key}: {value.strip()}"
+                ),
+                "valid_from": (
+                    entry["valid_from"].strip()
+                    if isinstance(entry.get("valid_from"), str)
+                    and entry["valid_from"].strip()
+                    else None
+                ),
+                "confidence": (
+                    round(float(confidence), 3)
+                    if isinstance(confidence, (int, float))
+                    and not isinstance(confidence, bool)
+                    and 0.0 <= float(confidence) <= 1.0
+                    else None
+                ),
+            }
+            bucket = by_path.setdefault(path, [])
+            if any(
+                item["subject"] == normalized["subject"]
+                and item["predicate"] == normalized["predicate"]
+                for item in bucket
+            ):
+                skipped += 1
+                skipped_changes.append(
+                    MaintenanceChange(
+                        path=path,
+                        action="claims",
+                        status="skipped",
+                        detail="duplicate subject/predicate in run",
+                    )
+                )
+                continue
+            bucket.append(normalized)
+        writes: list[tuple[str, str, str, dict[str, Any]]] = []
+        for path, note_claims in by_path.items():
+            note = self._session.scalar(select(Note).where(Note.path == path))
+            if note is None:
+                skipped += 1
+                skipped_changes.append(
+                    MaintenanceChange(
+                        path=path,
+                        action="claims",
+                        status="skipped",
+                        detail="note vanished from catalog",
+                    )
+                )
+                continue
+            contradictions = self._claim_contradictions(path, note_claims)
+            data: dict[str, Any] = {
+                "kind": "maintenance-claims",
+                "model": self._llm.model_name,
+                "reason": f"{len(note_claims)} claim(s) extracted",
+                "claims": note_claims,
+                "contradictions": contradictions,
+            }
+            writes.append(
+                (path, self._claims_content(note, note_claims), "claims", data)
+            )
+        return writes, skipped_changes, skipped
+
+    def _claim_contradictions(
+        self, path: str, claims: Sequence[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Annotate proposed claims that contradict active claims.
+
+        Matches on the same ``(subject, predicate)`` (cross-note
+        semantic contradiction — the phase 2b signal) or the same
+        ``(note_path, predicate)`` (in-note tier collision), with a
+        different value.  Advisory only: the annotation rides the
+        proposal, the human decides.
+        """
+        if not claims:
+            return []
+        subjects = {str(claim["subject"]) for claim in claims}
+        predicates = {str(claim["predicate"]) for claim in claims}
+        active = self._session.scalars(
+            select(Claim).where(
+                Claim.status == "active",
+                or_(
+                    Claim.note_path == path,
+                    Claim.subject.in_(subjects),
+                ),
+            )
+        ).all()
+        candidates = [
+            claim
+            for claim in active
+            if claim.predicate in predicates
+        ]
+        annotations: list[dict[str, Any]] = []
+        annotated_ids: set[int] = set()
+        for proposed in claims:
+            for current in candidates:
+                if current.id in annotated_ids:
+                    continue
+                if current.value == proposed["value"]:
+                    continue
+                same_subject = (
+                    current.subject == proposed["subject"]
+                    and current.predicate == proposed["predicate"]
+                )
+                same_note = current.note_path == path
+                if not (same_subject or same_note):
+                    continue
+                annotations.append(
+                    {
+                        "subject": proposed["subject"],
+                        "predicate": proposed["predicate"],
+                        "proposed_value": proposed["value"],
+                        "current_value": current.value,
+                        "claim_id": current.id,
+                        "note_path": current.note_path,
+                        "asserted_at": current.asserted_at,
+                        "source": current.source,
+                        "cross_note": current.note_path != path,
+                    }
+                )
+                annotated_ids.add(current.id)
+        return annotations
+
+    def _claims_content(
+        self, note: Note, claims: Sequence[dict[str, Any]]
+    ) -> str:
+        """Rewrite a note with its ``claims:`` frontmatter block merged in.
+
+        Existing block entries with the same ``(subject, predicate)`` are
+        replaced; the rest of the block is preserved, and the body is
+        untouched.
+        """
+        frontmatter: dict[str, Any] = {}
+        original = self._frontmatter(note)
+        for field in _STANDARD_FIELDS:
+            value = original.get(field)
+            if value is not None:
+                frontmatter[field] = value
+        for field, value in original.items():
+            if field not in _STANDARD_FIELDS:
+                frontmatter[field] = value
+        merged = self._existing_claims(original)
+        for claim in claims:
+            replaced = False
+            for index, item in enumerate(merged):
+                if (
+                    item.get("subject") == claim["subject"]
+                    and item.get("predicate") == claim["predicate"]
+                ):
+                    merged[index] = dict(claim)
+                    replaced = True
+                    break
+            if not replaced:
+                merged.append(dict(claim))
+        frontmatter["claims"] = merged
+        frontmatter["updated"] = self._now()
+        return f"---\n{_render_yaml(frontmatter)}---\n\n{note.content}\n"
 
     def _frontmatter(self, note: Note) -> dict[str, Any]:
         try:

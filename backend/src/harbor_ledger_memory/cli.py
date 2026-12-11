@@ -759,8 +759,16 @@ def maintain(
     max_notes: int | None = typer.Option(
         None, "--max-notes", help="Cap on notes reviewed per run."
     ),
+    mode: str = typer.Option(
+        "tidy",
+        "--mode",
+        help="Maintenance mode: 'tidy' (upkeep) or 'claims' (extraction).",
+    ),
 ) -> None:
-    """Run the LLM-backed maintenance tidy pass over the note corpus."""
+    """Run the LLM-backed maintenance pass over the note corpus."""
+    if mode not in ("tidy", "claims"):
+        typer.echo(f"Error: unknown mode {mode!r} (expected tidy or claims)", err=True)
+        raise typer.Exit(code=2)
     settings = _load_settings()
     engine = create_database(settings.database_url)
     session = CatalogSession(bind=engine)
@@ -769,7 +777,11 @@ def maintain(
             service = MaintenanceService.from_settings(
                 session, settings, max_notes_per_run=max_notes
             )
-            report = service.tidy(dry_run=dry_run)
+            report = (
+                service.claims(dry_run=dry_run)
+                if mode == "claims"
+                else service.tidy(dry_run=dry_run)
+            )
         except (MaintenanceNotConfiguredError, MaintenanceLLMError) as exc:
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(code=1) from exc

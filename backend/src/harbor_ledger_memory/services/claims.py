@@ -1,16 +1,23 @@
-"""Bi-temporal claim layer — phase 2a: deterministic frontmatter claims.
+"""Bi-temporal claim layer — extraction of frontmatter claims.
 
 Claims are supersede-not-delete ledger rows (catalog.models.Claim).
-Extraction here is fully deterministic: only frontmatter fields that are
-factual assertions become claims.  World time (``valid_from``) reuses the
-archive's ``version_valid_from`` derivation; transaction time is the scan
-instant.  The maintenance-LLM tier (phase 2b) proposes claims through the
-same approve queue and is out of scope for this module.
+Two extraction tiers feed the same reconciliation:
+
+- ``frontmatter`` (phase 2a): fully deterministic — only frontmatter
+  fields that are factual assertions become claims.
+- ``maintenance-llm`` (phase 2b): the maintenance pipeline's LLM pass
+  writes sentence-level claims into a frontmatter ``claims:`` block as an
+  approve-queue proposal; once applied, the next scan reconciles the
+  block through this same module, tagged with the LLM source.
+
+World time (``valid_from``) reuses the archive's ``version_valid_from``
+derivation unless a claim carries an explicit ``valid_from``; transaction
+time is the scan instant.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, cast
@@ -39,15 +46,35 @@ CLAIM_PREDICATES: tuple[str, ...] = (
 CLAIM_SOURCE = "frontmatter"
 CLAIM_CONFIDENCE = 1.0
 
+# Phase 2b tier: claims the maintenance LLM writes into a frontmatter
+# ``claims:`` block.  The source tag distinguishes the tiers in the
+# ledger; the deterministic tier above never produces it.
+LLM_CLAIM_SOURCE = "maintenance-llm"
+LLM_CLAIM_FIELD = "claims"
+# A claim block entry without a confidence is not trustworthy enough to
+# gate on, but not worthless either: it lands at a moderate default.
+LLM_CLAIM_DEFAULT_CONFIDENCE = 0.7
+# Supporting spans are kept verbatim but bounded so one chatty sentence
+# cannot bloat the ledger.
+LLM_CLAIM_MAX_TEXT_CHARS = 1000
+
 
 @dataclass(frozen=True)
 class ClaimSpec:
-    """One deterministic claim extracted from a note's frontmatter."""
+    """One claim extracted from a note's frontmatter.
+
+    ``source``, ``valid_from`` and ``confidence`` carry the phase 2b LLM
+    tier; the deterministic tier leaves them at their defaults, which
+    reproduce the phase 2a behaviour exactly.
+    """
 
     subject: str
     predicate: str
     value: str
     claim_text: str
+    valid_from: str | None = None
+    confidence: float | None = None
+    source: str = CLAIM_SOURCE
 
 
 def _normalize_value(value: Any) -> str | None:
@@ -70,8 +97,70 @@ def _frontmatter_value(frontmatter: Frontmatter, predicate: str) -> Any:
     return None
 
 
+def _confidence_of(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if 0.0 <= number <= 1.0:
+        return number
+    return None
+
+
+def _optional_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
+def _llm_claim_specs(path: str, frontmatter: Frontmatter) -> tuple[ClaimSpec, ...]:
+    """Extract the phase 2b LLM tier from a frontmatter ``claims:`` block.
+
+    The block is a list of mappings the maintenance pipeline proposes;
+    malformed entries are dropped silently (the propose side validates
+    before writing, and a hand-edited block must not crash a scan).
+    """
+    entries = frontmatter.extra.get(LLM_CLAIM_FIELD)
+    if not isinstance(entries, (list, tuple)):
+        return ()
+    specs: list[ClaimSpec] = []
+    for item in cast("Sequence[Any]", entries):
+        # Parsed frontmatter deep-freezes nested mappings into
+        # FrozenDict (a Mapping, not a dict), so accept any mapping.
+        if not isinstance(item, Mapping):
+            continue
+        entry = cast("Mapping[str, Any]", item)
+        predicate = _optional_text(entry.get("predicate"))
+        value = _normalize_value(entry.get("value"))
+        if predicate is None or value is None:
+            continue
+        predicate = predicate.lower()
+        subject = _optional_text(entry.get("subject")) or path
+        claim_text = (
+            _optional_text(entry.get("claim_text")) or f"{predicate}: {value}"
+        )[:LLM_CLAIM_MAX_TEXT_CHARS]
+        specs.append(
+            ClaimSpec(
+                subject=subject,
+                predicate=predicate,
+                value=value,
+                claim_text=claim_text,
+                valid_from=_optional_text(entry.get("valid_from")),
+                confidence=_confidence_of(entry.get("confidence")),
+                source=LLM_CLAIM_SOURCE,
+            )
+        )
+    return tuple(specs)
+
+
 def extract_claim_specs(path: str, frontmatter: Frontmatter) -> tuple[ClaimSpec, ...]:
-    """Extract the deterministic claims a note's frontmatter asserts."""
+    """Extract every claim a note's frontmatter asserts, both tiers.
+
+    Deterministic frontmatter fields come first; the ``claims:`` block
+    (phase 2b) follows.  When both tiers assert the same predicate, the
+    LLM tier lands last and therefore supersedes the deterministic one
+    during reconciliation — a deliberate, documented precedence.
+    """
     specs: list[ClaimSpec] = []
     for predicate in CLAIM_PREDICATES:
         value = _normalize_value(_frontmatter_value(frontmatter, predicate))
@@ -85,6 +174,7 @@ def extract_claim_specs(path: str, frontmatter: Frontmatter) -> tuple[ClaimSpec,
                 claim_text=f"{predicate}: {value}",
             )
         )
+    specs.extend(_llm_claim_specs(path, frontmatter))
     return tuple(specs)
 
 
@@ -119,6 +209,24 @@ def reconcile_claims(
     results: list[Claim] = []
 
     for spec in specs:
+        # Per-spec temporal and trust fields: the deterministic tier
+        # leaves them unset and reproduces the phase 2a behaviour (derived
+        # valid_from, full confidence, frontmatter source); the LLM tier
+        # carries an explicit valid_from and a confidence it reported.
+        spec_valid_from = spec.valid_from or valid_from
+        spec_confidence = (
+            spec.confidence
+            if spec.confidence is not None
+            else (
+                LLM_CLAIM_DEFAULT_CONFIDENCE
+                if spec.source == LLM_CLAIM_SOURCE
+                else CLAIM_CONFIDENCE
+            )
+        )
+        # ``by_predicate`` tracks in-pass insertions too: when both tiers
+        # assert the same predicate in one pass, the later spec supersedes
+        # the earlier claim (the documented LLM-tier precedence) instead
+        # of stacking a second active row.
         current = by_predicate.get(spec.predicate)
         if current is None:
             claim = Claim(
@@ -127,16 +235,18 @@ def reconcile_claims(
                 predicate=spec.predicate,
                 value=spec.value,
                 claim_text=spec.claim_text,
-                valid_from=valid_from,
+                valid_from=spec_valid_from,
                 asserted_at=asserted_at,
                 status="active",
-                source=CLAIM_SOURCE,
-                confidence=CLAIM_CONFIDENCE,
+                source=spec.source,
+                confidence=spec_confidence,
             )
             session.add(claim)
+            by_predicate[spec.predicate] = claim
             results.append(claim)
         elif current.value == spec.value:
-            results.append(current)
+            if current not in results:
+                results.append(current)
         else:
             successor = Claim(
                 note_path=path,
@@ -144,17 +254,18 @@ def reconcile_claims(
                 predicate=spec.predicate,
                 value=spec.value,
                 claim_text=spec.claim_text,
-                valid_from=valid_from,
+                valid_from=spec_valid_from,
                 asserted_at=asserted_at,
                 status="active",
-                source=CLAIM_SOURCE,
-                confidence=CLAIM_CONFIDENCE,
+                source=spec.source,
+                confidence=spec_confidence,
             )
             session.add(successor)
             session.flush()
             current.status = "superseded"
             current.valid_until = asserted_at
             current.superseded_by = successor.id
+            by_predicate[spec.predicate] = successor
             results.append(successor)
 
     spec_predicates = {spec.predicate for spec in specs}
@@ -191,11 +302,12 @@ def claim_contradictions(
 ) -> list[dict[str, Any]]:
     """Approve-queue annotation: claims the proposed content would supersede.
 
-    Parses the proposed content, extracts its frontmatter claims, and
-    compares each against the note's active claims.  Deterministic
-    matching only (same predicate, different value); semantic
-    contradiction is the phase 2b maintenance-LLM concern.  Annotation is
-    advisory — the human decides, per the design note's decision 2.
+    Parses the proposed content, extracts its frontmatter claims (both
+    tiers), and compares each against the note's active claims.
+    Deterministic matching only (same predicate, different value);
+    semantic cross-note contradiction is annotated by the phase 2b
+    maintenance-LLM pass.  Annotation is advisory — the human decides,
+    per the design note's decision 2.
     """
     if not content or not content.strip():
         return []
@@ -231,6 +343,10 @@ __all__ = [
     "CLAIM_CONFIDENCE",
     "CLAIM_PREDICATES",
     "CLAIM_SOURCE",
+    "LLM_CLAIM_DEFAULT_CONFIDENCE",
+    "LLM_CLAIM_FIELD",
+    "LLM_CLAIM_MAX_TEXT_CHARS",
+    "LLM_CLAIM_SOURCE",
     "ClaimSpec",
     "claim_contradictions",
     "extract_claim_specs",

@@ -1701,6 +1701,41 @@ def create_app(
             engine.dispose()
 
     @application.post(
+        "/api/v1/maintenance/claims",
+        response_model=MaintenanceReportResponse,
+        dependencies=[Depends(require_any_write)],
+    )
+    def run_maintenance_claims(  # pyright: ignore[reportUnusedFunction]
+        request: MaintenanceTidyRequest,
+        auth: AuthContext = Depends(authenticated),
+    ) -> MaintenanceReportResponse:
+        """Run the LLM claim-extraction pass; claims enter the proposal queue.
+
+        Extracted claims are written back as frontmatter ``claims:``
+        blocks; contradictions against active claims are annotated on
+        each proposal, never blocking.
+        """
+        engine = create_database(settings.database_url)
+        session = CatalogSession(bind=engine)
+        try:
+            service = MaintenanceService.from_settings(
+                session,
+                settings,
+                max_notes_per_run=request.max_notes,
+                activity_service=activity_service,
+                live_traversal=live_traversal,
+            )
+            report = service.claims(auth.policy, dry_run=request.dry_run)
+            return MaintenanceReportResponse.model_validate(report.to_dict())
+        except MaintenanceNotConfiguredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except MaintenanceLLMError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        finally:
+            session.close()
+            engine.dispose()
+
+    @application.post(
         "/api/v1/maintenance/distill",
         response_model=MaintenanceReportResponse,
         dependencies=[Depends(require_any_write)],

@@ -892,25 +892,31 @@ def build_mcp_server(
 
     @mcp.tool()
     def maintain(  # pyright: ignore[reportUnusedFunction]
-        dry_run: bool = False, max_notes: int | None = None
+        dry_run: bool = False, max_notes: int | None = None, mode: str = "tidy"
     ) -> str:
-        """Run the LLM-backed maintenance tidy pass over the note corpus.
+        """Run the LLM-backed maintenance pass over the note corpus.
 
         Requires the optional maintenance LLM (HLM_MAINT_LLM_* config);
         returns a tool error when it is not configured. Reviews a bounded
-        set of catalog notes and proposes merges of near-duplicates,
-        tombstones of stale facts, and structural rewrites through the
-        normal proposal queue; nothing reaches the vault unless approved
-        (or the folder policy is auto-write).
+        set of catalog notes and proposes writes through the normal
+        proposal queue; nothing reaches the vault unless approved (or
+        the folder policy is auto-write).
 
         Args:
             dry_run: Plan actions without writing any proposals.
             max_notes: Cap on notes reviewed in this run.
+            mode: "tidy" proposes merges of near-duplicates, tombstones
+                of stale facts, and structural rewrites. "claims" extracts
+                sentence-level factual claims (bi-temporal claim layer
+                phase 2b) and writes them back as frontmatter ``claims:``
+                blocks, annotating contradictions against active claims.
 
         Returns:
             JSON with the report: mode, dry_run, reviewed/proposed/applied/
             denied/skipped counts, and per-change detail.
         """
+        if mode not in ("tidy", "claims"):
+            raise ToolError(f"unknown maintenance mode {mode!r} (tidy or claims)")
         policy = _policy()
         engine, session = _open_session()
         try:
@@ -921,7 +927,11 @@ def build_mcp_server(
                 activity_service=activity_service,
                 live_traversal=live_traversal,
             )
-            report = service.tidy(policy, dry_run=dry_run)
+            report = (
+                service.claims(policy, dry_run=dry_run)
+                if mode == "claims"
+                else service.tidy(policy, dry_run=dry_run)
+            )
             return json.dumps(report.to_dict())
         except (MaintenanceNotConfiguredError, MaintenanceLLMError) as exc:
             raise ToolError(str(exc)) from exc
