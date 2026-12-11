@@ -178,6 +178,13 @@ class GraphBuilder:
         notes: Iterable[Any],
         known_paths: tuple[str, ...],
     ) -> None:
+        # Full-vault scope: the builder resolves parents against every path
+        # it loaded, so it uses the same empty link prefix ScanService uses
+        # for a full-vault boundary.  (The previous heuristic — the first
+        # path segment — returned e.g. ".trash" and silently rejected every
+        # "AI/..." parent, leaving the basename fallback to scan all paths
+        # per note and resolve nothing.)
+        #
         # Resolution is a pure function of (target, source folder), and the
         # corpus repeats parents heavily (1198 notes -> 146 unique pairs),
         # so memoising keeps the O(n) basename fallback off the hot path.
@@ -189,10 +196,7 @@ class GraphBuilder:
             key = (parent, PurePosixPath(note.path).parent.as_posix())
             if key not in cache:
                 resolution = resolve_target(
-                    parent,
-                    note.path,
-                    known_paths,
-                    ai_prefix=_ai_prefix(known_paths),
+                    parent, note.path, known_paths, ai_prefix=""
                 )
                 cache[key] = (
                     resolution.target
@@ -297,10 +301,6 @@ def _parent_target(note: Any) -> str | None:
 
 def _normalize_type(value: str) -> str:
     return value.strip().lower().replace("-", "_").replace(" ", "_")
-
-
-def _ai_prefix(paths: tuple[str, ...]) -> str:
-    return PurePosixPath(paths[0]).parts[0] if paths else "AI"
 
 
 __all__ = ["GraphBuilder", "NodeType", "infer_node_type", "node_kind"]
