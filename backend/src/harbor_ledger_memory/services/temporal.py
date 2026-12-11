@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from sqlalchemy import select
@@ -29,6 +29,7 @@ class NoteVersionView:
     transaction_from: str | None
     transaction_until: str | None
     superseded_reason: str | None
+    change_kind: str | None = None
 
 
 class NoteHistoryService:
@@ -151,6 +152,83 @@ class NoteHistoryService:
             and self._admitted(row.path)
         ]
         return tuple(views)
+
+    def corpus_changes(
+        self, cutoff: str, limit: int = 500
+    ) -> tuple[NoteVersionView, ...]:
+        """Return every corpus change at/after *cutoff* — both sides.
+
+        ``changed_since`` answers only the leaving side (superseded
+        versions).  A real "what changed since last week" answer needs
+        the full picture, so this unions two signals, each labelled with
+        a ``change_kind``:
+
+        - ``superseded`` — an archived version whose ``transaction_until``
+          is at/after the cutoff: its content left the live corpus
+          because the note changed or was deleted within the window
+          (the successor is one ``history`` call away);
+        - ``created`` — a live note with no archived version whose
+          frontmatter ``created`` date is at/after the cutoff.  The
+          authoring date is the only deterministic first-appearance
+          signal available: ``scanned_at`` is refreshed on every rescan
+          and cannot distinguish a new note from an old one.  A note
+          back-filled into the vault after its ``created`` date is
+          therefore not reported here; it is still reachable through
+          ``changed_since`` once it changes.
+
+        There is no separate "updated" kind: a changed note's old
+        version always carries ``transaction_until`` at the change
+        instant, so every in-window change surfaces as ``superseded``
+        (``transaction_from <= transaction_until`` always holds).
+
+        Entries are ordered by path then version and capped at *limit*.
+        Superseded entries carry the replaced content; current content is
+        one ``history``/``read_note`` call away.
+        """
+        moment = parse_instant(cutoff)
+        if moment is None:
+            raise ValueError(f"unparseable instant: {cutoff!r}")
+        entries: list[NoteVersionView] = []
+        rows = (
+            self._session.execute(
+                select(NoteVersion).order_by(
+                    NoteVersion.path, NoteVersion.version
+                )
+            )
+            .scalars()
+            .all()
+        )
+        archived_paths: set[str] = set()
+        for row in rows:
+            archived_paths.add(row.path)
+            if not self._admitted(row.path):
+                continue
+            tx_until = parse_instant(row.transaction_until)
+            if tx_until is not None and tx_until >= moment:
+                entries.append(
+                    replace(self._view(row), change_kind="superseded")
+                )
+        # Created side: live notes with no archived version whose
+        # authoring date falls at/after the cutoff.  Created strings are
+        # parsed, never string-compared — same rule as everywhere else.
+        live_notes = (
+            self._session.execute(select(Note).order_by(Note.path))
+            .scalars()
+            .all()
+        )
+        for note in live_notes:
+            path = note.path
+            if path in archived_paths or not self._admitted(path):
+                continue
+            created = parse_instant(note.created)
+            if created is not None and created >= moment:
+                entries.append(
+                    replace(
+                        self._current_view(note, 1), change_kind="created"
+                    )
+                )
+        entries.sort(key=lambda view: (view.path, view.version))
+        return tuple(entries[:limit])
 
     def _view(self, row: NoteVersion) -> NoteVersionView:
         return NoteVersionView(

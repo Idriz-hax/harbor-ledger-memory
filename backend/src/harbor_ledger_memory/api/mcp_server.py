@@ -16,6 +16,9 @@ from dataclasses import asdict
 from pathlib import PurePosixPath
 from typing import Literal
 
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
 from harbor_ledger_memory.api.auth import hlm_internal_request, hlm_mcp_token
 from harbor_ledger_memory.catalog.database import CatalogSession, create_database
 from harbor_ledger_memory.catalog.models import MemoryWriteProposal
@@ -46,6 +49,10 @@ from harbor_ledger_memory.services.status import (
     GraphService,
     effective_read_scope_for_policy,
     token_status_payload,
+)
+from harbor_ledger_memory.services.temporal import (
+    NoteHistoryService,
+    NoteVersionView,
 )
 from harbor_ledger_memory.services.tokens import TokenService
 from harbor_ledger_memory.services.vault_mutations import (
@@ -141,6 +148,10 @@ def build_mcp_server(
             "to one agent). "
             "Retain query's trace_id using feedback to submit selected "
             "admitted paths as relevant or irrelevant. "
+            "For bi-temporal questions use note_history for a note's full "
+            "version chain, believed_as_of for what was believed at a "
+            "point in time, and corpus_changes for everything that "
+            "changed in the corpus since an instant. "
             "Call surface_proactive with trigger session_start when a "
             "session begins to see vault changes since your last activity, "
             "or with trigger mark_retrigger and a query to find notes "
@@ -167,6 +178,55 @@ def build_mcp_server(
             return boundary.validate_identity(PurePosixPath(cleaned))
         except (ValueError, VaultPathError) as exc:
             raise ToolError(f"invalid prefix '{cleaned}'") from exc
+
+    def _history_entry(
+        view: NoteVersionView, include_content: bool
+    ) -> dict[str, object]:
+        """Serialize one version view; content only when explicitly asked."""
+        entry: dict[str, object] = {
+            "version": view.version,
+            "title": view.title,
+            "valid_from": view.valid_from,
+            "valid_until": view.valid_until,
+            "transaction_from": view.transaction_from,
+            "transaction_until": view.transaction_until,
+            "superseded_reason": view.superseded_reason,
+            "content_hash": view.content_hash,
+        }
+        if include_content:
+            entry["content"] = view.content
+        return entry
+
+    def _temporal_service(
+        policy: AccessPolicy,
+    ) -> tuple[Engine, Session, NoteHistoryService]:
+        """Build a policy-filtered history service plus its engine/session.
+
+        Returns ``(engine, session, history)``; the caller closes both.
+        """
+        engine, session = _open_session()
+        boundary = VaultBoundary(settings)
+        history = NoteHistoryService(
+            session,
+            path_filter=lambda candidate: (
+                boundary.is_admitted(candidate) and policy.can_read(candidate)
+            ),
+        )
+        return engine, session, history
+
+    def _validate_note_path(path: str, policy: AccessPolicy) -> str:
+        """Validate a requested note path against boundary and policy."""
+        boundary = VaultBoundary(settings)
+        try:
+            identity = boundary.validate_identity(PurePosixPath(path))
+        except (ValueError, VaultPathError) as exc:
+            raise ToolError("note unavailable") from exc
+        if identity.suffix.lower() != ".md":
+            raise ToolError("note unavailable")
+        posix = identity.as_posix()
+        if not policy.can_read(posix):
+            raise ToolError("note unavailable")
+        return posix
 
     @mcp.tool()
     def query(  # pyright: ignore[reportUnusedFunction]
@@ -608,6 +668,161 @@ def build_mcp_server(
         )
         return json.dumps(
             {"matches": matches, "count": len(matches), "truncated": truncated},
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    @mcp.tool()
+    def note_history(path: str) -> str:  # pyright: ignore[reportUnusedFunction]
+        """Return the full bi-temporal version chain for one note.
+
+        Args:
+            path: Vault-relative Markdown path (e.g. ``AI/Notes/x.md``).
+
+        Returns:
+            JSON with every version of the note, oldest first: the
+            archived versions and the current live note as the final
+            entry.  Each entry carries both time axes — ``valid_from`` /
+            ``valid_until`` (when the content was true in the world) and
+            ``transaction_from`` / ``transaction_until`` (when the index
+            held it) — plus the supersession reason and full content.  Paths
+            outside the boundary or unreadable under the token policy raise
+            a tool error; a valid but unknown path returns an empty chain.
+        """
+        policy = _policy()
+        scope = _scope()
+        posix = _validate_note_path(path, policy)
+        engine, session, history = _temporal_service(policy)
+        try:
+            views = history.history(posix)
+        finally:
+            session.close()
+            engine.dispose()
+        activity_service.record(
+            "memory_access",
+            {
+                "action": "note_history",
+                "path": posix,
+                "tool": "note_history",
+                "scope_kind": scope.scope_kind,
+                "scope_id": scope.scope_id,
+            },
+        )
+        return json.dumps(
+            {
+                "path": posix,
+                "versions": [_history_entry(view, True) for view in views],
+                "count": len(views),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    @mcp.tool()
+    def believed_as_of(path: str, instant: str) -> str:  # pyright: ignore[reportUnusedFunction]
+        """Return the version of a note that was believed at an instant.
+
+        Args:
+            path: Vault-relative Markdown path (e.g. ``AI/Notes/x.md``).
+            instant: Point in time, ISO-8601 (e.g. ``2026-11-01``).
+
+        Returns:
+            JSON with the version whose validity window contained
+            *instant* (full content), or ``"believed": null`` when no
+            version covers that instant.  Answers "what did I believe
+            about X at time T" — the world-time axis, not the index
+            history.  Unparseable instants raise a tool error.
+        """
+        policy = _policy()
+        scope = _scope()
+        posix = _validate_note_path(path, policy)
+        engine, session, history = _temporal_service(policy)
+        try:
+            try:
+                view = history.believed_as_of(posix, instant)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+        finally:
+            session.close()
+            engine.dispose()
+        activity_service.record(
+            "memory_access",
+            {
+                "action": "believed_as_of",
+                "path": posix,
+                "instant": instant,
+                "tool": "believed_as_of",
+                "scope_kind": scope.scope_kind,
+                "scope_id": scope.scope_id,
+            },
+        )
+        return json.dumps(
+            {
+                "path": posix,
+                "instant": instant,
+                "believed": (
+                    _history_entry(view, True) if view is not None else None
+                ),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    @mcp.tool()
+    def corpus_changes(since: str, limit: int = 200) -> str:  # pyright: ignore[reportUnusedFunction]
+        """Return every corpus change at or after an instant — both sides.
+
+        Args:
+            since: Point in time, ISO-8601 (e.g. ``2026-12-01`` or
+                ``2026-12-01T09:00:00``).
+            limit: Maximum number of change entries to return
+                (default 200).
+
+        Returns:
+            JSON with the changes, each labelled ``change_kind``:
+            ``superseded`` (content left the corpus — the note changed
+            or was deleted within the window) or ``created`` (a new note
+            authored within the window).  Entries carry path, version,
+            times and supersession reason but not content — follow up
+            with ``note_history`` or ``read_note`` for text.  Answers
+            "what changed since last week" for a digest or a
+            session-start review.  Unparseable instants raise a tool
+            error.
+        """
+        policy = _policy()
+        scope = _scope()
+        engine, session, history = _temporal_service(policy)
+        try:
+            try:
+                views = history.corpus_changes(since, limit=limit)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+        finally:
+            session.close()
+            engine.dispose()
+        activity_service.record(
+            "memory_access",
+            {
+                "action": "corpus_changes",
+                "since": since,
+                "tool": "corpus_changes",
+                "scope_kind": scope.scope_kind,
+                "scope_id": scope.scope_id,
+            },
+        )
+        return json.dumps(
+            {
+                "since": since,
+                "changes": [
+                    {
+                        **_history_entry(view, False),
+                        "path": view.path,
+                        "change_kind": view.change_kind,
+                    }
+                    for view in views
+                ],
+                "count": len(views),
+            },
             indent=2,
             ensure_ascii=False,
         )

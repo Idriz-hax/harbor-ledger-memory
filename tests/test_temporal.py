@@ -343,6 +343,116 @@ def test_changed_since_lists_superseded_versions(tmp_path: Path) -> None:
         service.close()
 
 
+FRESH_NOTE = """---
+type: note
+created: 2026-06-01
+updated: 2026-06-01
+summary: Fresh note
+---
+# Fresh note
+
+Brand new knowledge created inside the window.
+"""
+
+OLD_NOTE = """---
+type: note
+created: 2026-01-01
+updated: 2026-01-01
+summary: Old stable note
+---
+# Old note
+
+Stable knowledge that never changes.
+"""
+
+
+def corpus_fixture(tmp_path: Path) -> tuple[ScanService, Session]:
+    """Index two old notes, supersede printer with v2, add a fresh note."""
+    vault = make_vault(
+        tmp_path,
+        {
+            "AI/printer.md": NOTE_V1,
+            "AI/old.md": OLD_NOTE,
+            "AI/fresh.md": FRESH_NOTE,
+        },
+    )
+    service, session = make_scan(vault)
+    service.full_scan()
+    (vault / "AI" / "printer.md").write_text(NOTE_V2, encoding="utf-8")
+    service.full_scan()
+    return service, session
+
+
+def test_corpus_changes_unions_superseded_and_created(tmp_path: Path) -> None:
+    service, session = corpus_fixture(tmp_path)
+    try:
+        history = NoteHistoryService(session)
+        changes = history.corpus_changes("2020-01-01T00:00:00+00:00")
+        kinds = {(view.path, view.change_kind) for view in changes}
+        # The replaced printer version left the corpus; the fresh note
+        # was authored inside the window.  The old note's 2026-01-01
+        # authoring date is also inside the window, so it counts as a
+        # creation too — every deterministic signal is reported.
+        assert ("AI/printer.md", "superseded") in kinds
+        assert ("AI/fresh.md", "created") in kinds
+        assert ("AI/old.md", "created") in kinds
+        superseded = next(
+            view for view in changes if view.change_kind == "superseded"
+        )
+        assert superseded.superseded_reason == "replaced"
+        assert "PLA at 210" in superseded.content
+        assert all(view.change_kind in ("superseded", "created") for view in changes)
+    finally:
+        service.close()
+
+
+def test_corpus_changes_cutoff_narrows_the_window(tmp_path: Path) -> None:
+    service, session = corpus_fixture(tmp_path)
+    try:
+        history = NoteHistoryService(session)
+        # A cutoff after the old note's authoring date drops it from the
+        # created side.  The fresh note (created 2026-06-01) still falls
+        # inside the window, and the superseded archive row reports
+        # because its transaction time is "now".
+        changes = history.corpus_changes("2026-03-01T00:00:00+00:00")
+        assert {(view.path, view.change_kind) for view in changes} == {
+            ("AI/printer.md", "superseded"),
+            ("AI/fresh.md", "created"),
+        }
+        # A cutoff after the fresh note's authoring date drops it too;
+        # only the superseded row (transaction time "now") remains.
+        changes = history.corpus_changes("2026-07-01T00:00:00+00:00")
+        assert [(view.path, view.change_kind) for view in changes] == [
+            ("AI/printer.md", "superseded")
+        ]
+        # A cutoff far in the future is empty.
+        assert history.corpus_changes("2999-01-01T00:00:00+00:00") == ()
+        with pytest.raises(ValueError):
+            history.corpus_changes("yesterday")
+    finally:
+        service.close()
+
+
+def test_corpus_changes_respects_path_filter_and_limit(tmp_path: Path) -> None:
+    service, session = corpus_fixture(tmp_path)
+    try:
+        history = NoteHistoryService(
+            session, path_filter=lambda path: path == "AI/printer.md"
+        )
+        changes = history.corpus_changes("2020-01-01T00:00:00+00:00")
+        assert [(view.path, view.change_kind) for view in changes] == [
+            ("AI/printer.md", "superseded")
+        ]
+
+        unrestricted = NoteHistoryService(session)
+        capped = unrestricted.corpus_changes(
+            "2020-01-01T00:00:00+00:00", limit=1
+        )
+        assert len(capped) == 1
+    finally:
+        service.close()
+
+
 # ---------------------------------------------------------------------------
 # Superseded-aware retrieval
 # ---------------------------------------------------------------------------
