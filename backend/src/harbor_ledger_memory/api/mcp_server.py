@@ -233,6 +233,7 @@ def build_mcp_server(
         text: str,
         active_project: str | None = None,
         include_superseded: bool = False,
+        as_of: str | None = None,
     ) -> str:
         """Retrieve relevant vault context for a natural-language query.
 
@@ -242,6 +243,12 @@ def build_mcp_server(
             include_superseded: When true, also seed from the latest
                 archived version of notes that no longer exist (deleted
                 notes); selected memories then carry ``superseded: true``.
+            as_of: Optional ISO-8601 instant. When set, retrieval returns
+                the note state believed at that instant: archived versions
+                compete with live notes by validity window and selected
+                memories carry ``superseded: true`` when their content came
+                from the archive. Paths with no covering version at the
+                instant are dropped.
 
         Returns:
             JSON with the selected memories (path, title, excerpt, retrieval and
@@ -267,15 +274,19 @@ def build_mcp_server(
                 activity_service=activity_service,
                 live_traversal=live_traversal,
             )
-            result = service.query(
-                QueryRequest(
-                    query=text,
-                    active_project=active_project,
-                    include_superseded=include_superseded,
-                    scope_kind=scope.scope_kind,
-                    scope_id=scope.scope_id,
+            try:
+                result = service.query(
+                    QueryRequest(
+                        query=text,
+                        active_project=active_project,
+                        include_superseded=include_superseded,
+                        scope_kind=scope.scope_kind,
+                        scope_id=scope.scope_id,
+                        as_of=as_of,
+                    )
                 )
-            )
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
             kept = tuple(
                 memory
                 for memory in result.selected_memories

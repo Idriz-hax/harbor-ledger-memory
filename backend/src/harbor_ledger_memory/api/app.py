@@ -2395,11 +2395,17 @@ def create_app(
                 live_traversal=live_traversal,
             )
             scope = _auth_scope(auth)
-            result = service.query(
-                request.model_copy(
-                    update={"scope_kind": scope.scope_kind, "scope_id": scope.scope_id}
+            try:
+                result = service.query(
+                    request.model_copy(
+                        update={
+                            "scope_kind": scope.scope_kind,
+                            "scope_id": scope.scope_id,
+                        }
+                    )
                 )
-            )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         finally:
             session.close()
             engine.dispose()

@@ -43,6 +43,7 @@ from harbor_ledger_memory.services.memory_marks import (
     MemoryMarkService,
 )
 from harbor_ledger_memory.services.retrieval import HybridRetrievalService
+from harbor_ledger_memory.vault.temporal import parse_instant
 
 _TRACE_SCHEMA_VERSION = 1
 
@@ -92,6 +93,8 @@ class QueryService:
         active_project = _normalize_active_project(
             request.active_project, self._vault_path
         )
+        if request.as_of is not None and parse_instant(request.as_of) is None:
+            raise ValueError(f"unparseable as_of instant: {request.as_of!r}")
 
         # --- Stage 1: Seed retrieval ---
         memory_service = MemoryService(self._session, self._memory_settings)
@@ -147,6 +150,7 @@ class QueryService:
             seeds,
             activated,
             self._settings.context_token_budget,
+            as_of=request.as_of,
         )
         refresh = memory_service.refresh_selected(
             [memory.path for memory in selected], path_filter=self._path_filter
@@ -256,6 +260,7 @@ class QueryService:
                 "total_estimated_tokens": total_tokens,
                 "scope_kind": request.scope_kind,
                 "scope_id": request.scope_id,
+                "as_of": request.as_of,
                 "graph_refs": graph_refs(touched_paths),
                 "graph_path": _activation_segments(activated),
             },

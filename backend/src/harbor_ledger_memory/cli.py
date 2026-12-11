@@ -1209,6 +1209,11 @@ def query(
         "--include-superseded",
         help="Also seed from archived versions of deleted notes.",
     ),
+    as_of: str | None = typer.Option(
+        None,
+        "--as-of",
+        help="ISO-8601 instant; return the note state believed at that instant.",
+    ),
     output_format: Literal["text", "json"] = typer.Option(
         "json", "--format", help="Output format (json or text)."
     ),
@@ -1230,8 +1235,13 @@ def query(
             include_superseded=include_superseded,
             scope_kind="cli",
             scope_id="local",
+            as_of=as_of,
         )
-        result = service.query(request)
+        try:
+            result = service.query(request)
+        except ValueError as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
 
     if output_format == "json":
         payload = _query_payload(result, include_excluded)

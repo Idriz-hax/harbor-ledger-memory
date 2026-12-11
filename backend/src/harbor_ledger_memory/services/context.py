@@ -19,6 +19,7 @@ from harbor_ledger_memory.domain.retrieval import (
     SeedCandidate,
 )
 from harbor_ledger_memory.services.retrieval import distinctive_tokens
+from harbor_ledger_memory.services.temporal import believed_notes
 from harbor_ledger_memory.vault.links import parse_wikilinks
 
 _TOKEN_RE: Final = re.compile(r"[^\W_]+(?:[''\-_][^\W_]+)*", re.UNICODE)
@@ -93,6 +94,7 @@ class ContextBuilder:
         seeds: Sequence[SeedCandidate],
         activated: Sequence[ActivatedNode],
         token_budget: int,
+        as_of: str | None = None,
     ) -> tuple[ContextMemory, ...]:
         """Build a ranked context package from retrieval results.
 
@@ -101,6 +103,12 @@ class ContextBuilder:
             seeds: Seed candidates from hybrid retrieval.
             activated: Nodes activated by graph traversal.
             token_budget: Maximum total estimated tokens for the context package.
+            as_of: ISO-8601 instant. When set, each candidate path is
+                resolved to the note state believed at that instant
+                (batched ``believed_notes``): archived versions compete
+                with live notes by validity window, and paths with no
+                covering version are dropped from the package. When
+                None (the default), behaviour is unchanged.
 
         Returns:
             Ranked tuple of ContextMemory objects within the token budget.
@@ -127,33 +135,47 @@ class ContextBuilder:
             note.path: note for note in self._session.scalars(notes_stmt)
         }
 
-        # Superseded-aware context: a candidate path that survives only in
-        # the version archive (its note was deleted) gets the latest archived
-        # version injected as a pseudo-note, so it can still be selected and
-        # flagged.  Live paths are never replaced.
         superseded_paths: set[str] = set()
-        missing_paths = [path for path in all_paths if path not in note_map]
-        if missing_paths:
-            latest: dict[str, NoteVersion] = {}
-            for version_row in (
-                self._session.execute(
-                    select(NoteVersion).where(NoteVersion.path.in_(missing_paths))
-                )
-                .scalars()
-                .all()
-            ):
-                best = latest.get(version_row.path)
-                if best is None or version_row.version > best.version:
-                    latest[version_row.path] = version_row
-            for archived_path, version_row in latest.items():
-                note_map[archived_path] = Note(
-                    path=archived_path,
-                    title=version_row.title,
-                    summary=version_row.summary,
-                    frontmatter_json=version_row.frontmatter_json,
-                    content=version_row.content,
-                )
-                superseded_paths.add(archived_path)
+        if as_of is not None:
+            # Temporal retrieval: resolve every candidate path to the
+            # note state believed at the instant.  The batch replaces
+            # both the live rows and the archived injection, and paths
+            # with no covering version vanish from note_map, so they
+            # drop out of scoring and selection downstream.
+            believed = believed_notes(self._session, all_paths, as_of)
+            note_map = {path: item.note for path, item in believed.items()}
+            superseded_paths = {
+                path for path, item in believed.items() if item.archived
+            }
+        else:
+            # Superseded-aware context: a candidate path that survives only in
+            # the version archive (its note was deleted) gets the latest archived
+            # version injected as a pseudo-note, so it can still be selected and
+            # flagged.  Live paths are never replaced.
+            missing_paths = [path for path in all_paths if path not in note_map]
+            if missing_paths:
+                latest: dict[str, NoteVersion] = {}
+                for version_row in (
+                    self._session.execute(
+                        select(NoteVersion).where(
+                            NoteVersion.path.in_(missing_paths)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                ):
+                    best = latest.get(version_row.path)
+                    if best is None or version_row.version > best.version:
+                        latest[version_row.path] = version_row
+                for archived_path, version_row in latest.items():
+                    note_map[archived_path] = Note(
+                        path=archived_path,
+                        title=version_row.title,
+                        summary=version_row.summary,
+                        frontmatter_json=version_row.frontmatter_json,
+                        content=version_row.content,
+                    )
+                    superseded_paths.add(archived_path)
 
         # Score and rank candidates. The relevance gate only counts
         # content-word overlap; fall back to all tokens if the query is

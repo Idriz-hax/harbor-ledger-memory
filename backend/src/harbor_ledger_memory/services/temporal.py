@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -30,6 +30,96 @@ class NoteVersionView:
     transaction_until: str | None
     superseded_reason: str | None
     change_kind: str | None = None
+
+
+@dataclass(frozen=True)
+class BelievedNote:
+    """The note state believed for a path at an instant.
+
+    ``archived`` is True when the believed content comes from the
+    version archive (the note was deleted or superseded by then) rather
+    than from the live note row.
+    """
+
+    note: Note
+    archived: bool
+
+
+def believed_notes(
+    session: Session | Engine,
+    paths: Iterable[str],
+    instant: str,
+) -> dict[str, BelievedNote]:
+    """Batch the presence semantics of ``believed_as_of`` for many paths.
+
+    For each path, the version whose validity window ``[valid_from,
+    valid_until)`` contains *instant* wins — the latest ``valid_from``
+    among overlaps decides — and the live note competes as the final
+    entry of its chain, exactly as ``NoteHistoryService.believed_as_of``
+    does for a single path.  Paths with no covering version (not yet
+    created, or inside a validity gap) are omitted: a missing key means
+    "did not exist at this instant".
+
+    Two queries total (archived versions, then live notes), regardless
+    of how many paths are asked about.
+    """
+    believed_session = (
+        CatalogSession(bind=session) if isinstance(session, Engine) else session
+    )
+    cutoff = parse_instant(instant)
+    if cutoff is None:
+        raise ValueError(f"unparseable instant: {instant!r}")
+    wanted = {path for path in paths if path}
+    if not wanted:
+        return {}
+    archived_by_path: dict[str, list[NoteVersion]] = {}
+    for row in believed_session.execute(
+        select(NoteVersion).where(NoteVersion.path.in_(wanted))
+    ).scalars():
+        archived_by_path.setdefault(row.path, []).append(row)
+    live_by_path = {
+        note.path: note
+        for note in believed_session.execute(
+            select(Note).where(Note.path.in_(wanted))
+        ).scalars()
+    }
+    result: dict[str, BelievedNote] = {}
+    for path in wanted:
+        best: tuple[datetime, NoteVersion] | None = None
+        for row in archived_by_path.get(path, ()):
+            start = parse_instant(row.valid_from)
+            if start is None or start > cutoff:
+                continue
+            end = parse_instant(row.valid_until)
+            if end is not None and cutoff >= end:
+                continue
+            if best is None or start > best[0]:
+                best = (start, row)
+        current = live_by_path.get(path)
+        winner: BelievedNote | None = None
+        if current is not None:
+            start = parse_instant(
+                version_valid_from(current.created, current.updated)
+            )
+            if start is not None and start <= cutoff and (
+                best is None or start > best[0]
+            ):
+                winner = BelievedNote(note=current, archived=False)
+        if winner is None and best is not None:
+            row = best[1]
+            winner = BelievedNote(
+                note=Note(
+                    path=path,
+                    title=row.title,
+                    summary=row.summary,
+                    frontmatter_json=row.frontmatter_json,
+                    content=row.content,
+                ),
+                archived=True,
+            )
+        if winner is not None:
+            result[path] = winner
+    return result
 
 
 class NoteHistoryService:
@@ -259,4 +349,9 @@ class NoteHistoryService:
         )
 
 
-__all__ = ["NoteHistoryService", "NoteVersionView"]
+__all__ = [
+    "BelievedNote",
+    "NoteHistoryService",
+    "NoteVersionView",
+    "believed_notes",
+]

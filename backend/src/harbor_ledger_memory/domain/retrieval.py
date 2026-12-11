@@ -19,6 +19,15 @@ class QueryRequest(BaseModel):
     include_superseded: bool = False
     scope_kind: str | None = None
     scope_id: str | None = None
+    as_of: str | None = Field(
+        default=None,
+        description=(
+            "ISO-8601 instant; when set, retrieval returns the note state "
+            "believed at that instant (archived versions compete with live "
+            "notes by validity window). Paths with no covering version are "
+            "dropped."
+        ),
+    )
 
 
 class SeedCandidate(BaseModel):
