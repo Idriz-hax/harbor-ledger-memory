@@ -1,0 +1,67 @@
+name: OpenClaw integration
+
+# Guards the openclaw plugin integration — in particular the vendored patched
+# npm tarball (vendor/npm-12.2.3-patched.tgz) that closed the dependabot alerts
+# npm's overrides cannot reach. Any change here re-runs the full chain:
+# install -> audit -> typecheck -> build -> test.
+#
+# Node floor is set by openclaw 2026.10.5 (engines: ">=24.16.0 <25 || >=26.1.0"),
+# so this workflow cannot reuse the node 20 from release-source-zip.yml. Node 26
+# is the current Active LTS and satisfies the floor; the test/build/typecheck
+# steps are plain node:test + tsc + tsx and are version-agnostic across the
+# supported range.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "integrations/openclaw/**"
+      - ".github/workflows/openclaw.yml"
+  pull_request:
+    paths:
+      - "integrations/openclaw/**"
+      - ".github/workflows/openclaw.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openclaw-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  openclaw:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/openclaw
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: integrations/openclaw/package-lock.json
+
+      # Installs the vendored patched npm (file: devDependency) and the rest of
+      # the tree from the committed lockfile.
+      - name: Install (vendored patched npm)
+        run: npm ci
+
+      # Fails the job if a moderate+ advisory reappears in the resolved tree.
+      # The tree is at 0 vulnerabilities as of the 2026-12-12 remediation; this
+      # is the regression guard for the vendored tarball and the overrides.
+      - name: Audit (guards the vendored dependabot fix)
+        run: npm audit --audit-level=moderate
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # dist/ is gitignored, so the package-metadata tests need a real build.
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        run: npm test
