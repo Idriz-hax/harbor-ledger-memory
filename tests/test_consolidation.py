@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import pytest
 from sqlalchemy import select
@@ -534,7 +535,9 @@ def _count_full_scans(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     counter = {"n": 0}
     original = vm.ScanService.full_scan
 
-    def counting(self, *args, **kwargs):
+    def counting(
+        self: vm.ScanService, *args: Any, **kwargs: Any
+    ) -> Any:
         counter["n"] += 1
         return original(self, *args, **kwargs)
 
