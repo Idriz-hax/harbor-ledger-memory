@@ -219,6 +219,8 @@ class ConsolidationService:
                 if first.path in used:
                     continue
                 for second in group[index + 1 :]:
+                    if first.path in used:
+                        break
                     if second.path in used:
                         continue
                     if not first.tokens or not second.tokens:

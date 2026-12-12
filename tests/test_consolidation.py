@@ -268,6 +268,44 @@ def test_rejected_unchanged_source_is_not_reproposed(tmp_path: Path) -> None:
     assert proposals[0].status == "rejected"
 
 
+def test_note_paired_once_is_not_paired_again_in_the_same_pass(
+    tmp_path: Path,
+) -> None:
+    """Regression (2026-12-13): the 12-12 batch double-paired one note.
+
+    The 2026-12-12 consolidation run paired ``ai-memory-cluster.md`` twice
+    in one pass (proposal ids 1030 and 1031): the inner loop kept pairing
+    the same ``first`` note with further partners after it had already
+    been consumed, so the loser was stubbed twice.  Three mutually
+    similar notes in one folder must yield exactly one duplicate-merge
+    proposal per pass; the unpaired note waits for the next pass.
+    """
+    (tmp_path / "AI").mkdir()
+    bodies = {
+        "alpha": BASE_BODY,
+        "beta": BASE_BODY.replace("two hundred thirty", "two hundred twenty five"),
+        "gamma": BASE_BODY.replace("two hundred thirty", "three hundred"),
+    }
+    for name, body in bodies.items():
+        (tmp_path / "AI" / f"{name}.md").write_text(
+            _note_file(["type: note", "status: active", "tags: [printers]"], body),
+            encoding="utf-8",
+        )
+    harness = _Harness(tmp_path)
+
+    report = harness.service.run()
+
+    assert report.duplicates == 1
+    dupes = [
+        p
+        for p in harness.proposals()
+        if (p.proposal_data or {}).get("kind") == "duplicate-merge"
+    ]
+    assert len(dupes) == 1
+    # Exactly one of the three notes is stubbed; the other two survive.
+    assert dupes[0].path in {"AI/alpha.md", "AI/beta.md", "AI/gamma.md"}
+
+
 def test_read_only_folder_counts_denials(tmp_path: Path) -> None:
     _vault(tmp_path)
     harness = _Harness(tmp_path, access=FolderAccess.READ)
