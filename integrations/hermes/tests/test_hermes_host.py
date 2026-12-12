@@ -13,7 +13,7 @@ except ImportError:
 
 @pytest.mark.skipif(
     not HAS_HERMES,
-    reason="requires Hermes v0.18.1 host API",
+    reason="requires Hermes v0.22.6 host API",
 )
 def test_real_memory_manager_loads_and_runs_hlm_provider(monkeypatch, tmp_path):
     memory_manager_module = importlib.import_module("agent.memory_manager")
@@ -21,6 +21,10 @@ def test_real_memory_manager_loads_and_runs_hlm_provider(monkeypatch, tmp_path):
     assert memory_manager_module.MemoryManager is not None
 
     home = tmp_path / "hermes-profile"
+    # 0.22.6 caller-scope check resolves the caller's profile from the ambient
+    # HERMES_HOME when no explicit override is set; point it at the test home
+    # so the check sees the same profile the provider was initialized for.
+    monkeypatch.setenv("HERMES_HOME", str(home))
     plugin_dir = home / "plugins" / "hlm"
     plugin_dir.mkdir(parents=True)
     source = Path(__file__).parents[1] / "hlm"
@@ -65,7 +69,7 @@ def test_real_memory_manager_loads_and_runs_hlm_provider(monkeypatch, tmp_path):
 
 @pytest.mark.skipif(
     not HAS_HERMES,
-    reason="requires Hermes v0.18.1 host API",
+    reason="requires Hermes v0.22.6 host API",
 )
 def test_real_manager_treats_provider_lifecycle_errors_as_nonfatal(
     monkeypatch, tmp_path
@@ -73,6 +77,7 @@ def test_real_manager_treats_provider_lifecycle_errors_as_nonfatal(
     memory_manager_module = importlib.import_module("agent.memory_manager")
     loader = importlib.import_module("plugins.memory")
     home = tmp_path / "hermes-profile"
+    monkeypatch.setenv("HERMES_HOME", str(home))
     plugin_dir = home / "plugins" / "hlm"
     plugin_dir.mkdir(parents=True)
     source = Path(__file__).parents[1] / "hlm"
@@ -93,12 +98,13 @@ def test_real_manager_treats_provider_lifecycle_errors_as_nonfatal(
 
 @pytest.mark.skipif(
     not HAS_HERMES,
-    reason="requires Hermes v0.18.1 host API",
+    reason="requires Hermes v0.22.6 host API",
 )
 def test_real_manager_omits_context_when_prefetch_fails(monkeypatch, tmp_path):
     memory_manager_module = importlib.import_module("agent.memory_manager")
     loader = importlib.import_module("plugins.memory")
     home = tmp_path / "hermes-profile"
+    monkeypatch.setenv("HERMES_HOME", str(home))
     plugin_dir = home / "plugins" / "hlm"
     plugin_dir.mkdir(parents=True)
     source = Path(__file__).parents[1] / "hlm"

@@ -1,6 +1,6 @@
 # Hermes HLM memory provider
 
-Supported Hermes release: **v0.18.1 (`v2026.7.7`)**. The host supports user-directory providers in `$HERMES_HOME/plugins/<name>/`; this integration deliberately does not use an unverified Python entry point. It uses Hermes profile-scoped `get_secret("HLM_TOKEN")` and the stdlib HTTP client only.
+Supported Hermes release: **v0.22.6**. The host supports user-directory providers in `$HERMES_HOME/plugins/<name>/`; this integration deliberately does not use an unverified Python entry point. It uses Hermes profile-scoped `get_secret("HLM_TOKEN")` and the stdlib HTTP client only.
 
 ## Install
 
@@ -58,10 +58,14 @@ From the HLM repository root, run fast tests using host stubs:
 uv run pytest integrations/hermes/tests -q
 ```
 
-The host API test skips cleanly when Hermes v0.18.1 is not installed. To run its isolated loader/`MemoryManager` test with the pinned release:
+The host API test skips cleanly when Hermes v0.22.6 is not installed. v0.22.6 is
+newer than the latest PyPI release (0.19.0) and its git wheel omits the
+top-level `hermes_yaml` module, so run against a Hermes source checkout
+(a git install keeps one at `$HERMES_HOME/hermes-agent`):
 
 ```sh
-uv run --with hermes-agent==0.18.1 pytest integrations/hermes/tests -q
+PYTHONPATH="$HOME/.hermes/hermes-agent" uv run --with ruamel.yaml \
+  pytest integrations/hermes/tests -q
 ```
 
-The second command installs Hermes only in uv's temporary environment; tests create a temporary profile and never inspect or alter a live Hermes profile. Hermes is not a runtime dependency of the provider directory. Run `uv run ruff check integrations/hermes` and `uv run pyright integrations/hermes` for lint and type checks.
+The second command runs against a read-only Hermes source checkout; tests create a temporary profile and never inspect or alter a live Hermes profile. Hermes is not a runtime dependency of the provider directory. Run `uv run ruff check integrations/hermes` and `uv run pyright integrations/hermes` for lint and type checks.
