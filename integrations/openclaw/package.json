@@ -9,7 +9,12 @@
   "dependencies": { "@sinclair/typebox": "^0.34.0" },
   "devDependencies": { "openclaw": "2026.10.5", "tsx": "^4.20.0", "typescript": "^5.9.0" },
   "overrides": {
-    "openclaw": { "npm": "12.2.1", "undici": "8.12.2", "zod": "4.6.6" }
+    "npm": "file:../../vendor/npm-12.2.3-patched.tgz",
+    "undici": "8.12.2",
+    "zod": "4.6.6",
+    "tar": "8.0.2",
+    "minimatch": "11.0.12",
+    "ws": "8.23.2"
   },
   "peerDependencies": { "openclaw": "2026.10.5" }
 }
