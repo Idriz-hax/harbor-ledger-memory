@@ -27,9 +27,13 @@ brace-expansion 5.0.12, debug 4.4.3, @gar/promise-retry 1.0.3,
 other additions were needed. npm@12.2.3 itself already bundles the patched
 undici 6.29.1 and ip-address 10.7.5 upstream.
 
+The vendored npm's own package.json also had its declared ranges rewritten
+(tar ^8.0.2, glob ^14.0.6, minimatch ^11.0.12) so `npm ci`'s declared-range
+validation matches the bundled versions.
+
 Rebuild recipe: `npm pack` each patched version, extract each over
 `package/node_modules/<name>` inside the extracted npm tarball, add
 `@isaacs/nonrecursive-glob-match`, repack with the `package/` prefix, and
 point the `openclaw → npm` override at the result.
 
-sha256: add6ee7384fa389f073e4e1e67d999aca47ff13ca25c7ca9e2b9c725974e48de
+sha256: 6a9e25341d0c7c049aba865bc1379b5421fa4fdc35abc76e5b5721982802b68b

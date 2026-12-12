@@ -7,9 +7,9 @@
   "files": ["dist", "openclaw.plugin.json", "README.md"],
   "scripts": { "test": "tsx --test test/*.test.ts", "typecheck": "tsc --noEmit", "build": "tsc -p tsconfig.build.json", "prepack": "npm run build" },
   "dependencies": { "@sinclair/typebox": "^0.34.0" },
-  "devDependencies": { "openclaw": "2026.10.5", "tsx": "^4.20.0", "typescript": "^5.9.0" },
+  "devDependencies": { "npm": "file:vendor/npm-12.2.3-patched.tgz", "openclaw": "2026.10.5", "tsx": "^4.20.0", "typescript": "^5.9.0" },
   "overrides": {
-    "npm": "file:../../vendor/npm-12.2.3-patched.tgz",
+    "npm": "$npm",
     "undici": "8.12.2",
     "zod": "4.6.6",
     "tar": "8.0.2",
