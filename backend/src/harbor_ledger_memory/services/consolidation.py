@@ -74,7 +74,7 @@ class ConsolidationReport:
 
 @dataclass(frozen=True)
 class _Row:
-    """One catalog note with its parsed frontmatter and token set."""
+    """One catalog note with its parsed frontmatter and token sets."""
 
     path: str
     folder: str
@@ -82,6 +82,7 @@ class _Row:
     extra: dict[str, Any]
     summary: str
     tokens: frozenset[str]
+    title: str
 
 
 class ConsolidationService:
@@ -161,6 +162,7 @@ class ConsolidationService:
                     extra=dict(extra),
                     summary=note.summary or _first_content_line(note.content),
                     tokens=frozenset(_TOKEN_RE.findall(note.content.lower())),
+                    title=note.title or PurePosixPath(note.path).stem,
                 )
             )
         return rows
@@ -228,6 +230,8 @@ class ConsolidationService:
                     overlap = len(first.tokens & second.tokens)
                     union = len(first.tokens | second.tokens)
                     if union == 0 or overlap / union < self._similarity_threshold:
+                        continue
+                    if not _titles_compatible(first.title, second.title):
                         continue
                     used.add(first.path)
                     used.add(second.path)
@@ -349,6 +353,7 @@ class ConsolidationService:
                     extra={},
                     summary="",
                     tokens=frozenset(),
+                    title="",
                 ),
                 content,
                 policy,
@@ -421,11 +426,31 @@ def _render_yaml(mapping: dict[str, Any]) -> str:
 
 
 def _first_content_line(content: str) -> str:
+    """First non-blank line of ``content``, or the empty string."""
     for line in content.splitlines():
         stripped = line.strip()
         if stripped:
             return stripped
     return ""
+
+
+def _titles_compatible(first_title: str, second_title: str) -> bool:
+    """Title-token containment gate for duplicate pairing.
+
+    The 2026-12-12 batch merged different calendar events that share
+    Google-Holidays boilerplate ("Remembrance Day" into "Boxing Day"):
+    body-token Jaccard cannot separate notes whose structure is
+    near-identical.  Requiring one title's tokens to be a subset of the
+    other's keeps genuine duplicates mergeable (a copy adds tokens to
+    the original; a recurring series shares a title) while blocking
+    pairs whose titles name different things.  An empty token set on
+    either side carries no title evidence and does not block.
+    """
+    first_tokens = frozenset(_TOKEN_RE.findall(first_title.lower()))
+    second_tokens = frozenset(_TOKEN_RE.findall(second_title.lower()))
+    if not first_tokens or not second_tokens:
+        return True
+    return first_tokens <= second_tokens or second_tokens <= first_tokens
 
 
 def _default_now() -> str:

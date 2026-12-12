@@ -279,12 +279,22 @@ def test_note_paired_once_is_not_paired_again_in_the_same_pass(
     been consumed, so the loser was stubbed twice.  Three mutually
     similar notes in one folder must yield exactly one duplicate-merge
     proposal per pass; the unpaired note waits for the next pass.
+
+    The three notes share a heading (and therefore title tokens): the
+    title-containment gate only pairs notes whose titles name compatible
+    things, as the 2026-12-13 spot-check requires.
     """
     (tmp_path / "AI").mkdir()
     bodies = {
-        "alpha": BASE_BODY,
-        "beta": BASE_BODY.replace("two hundred thirty", "two hundred twenty five"),
-        "gamma": BASE_BODY.replace("two hundred thirty", "three hundred"),
+        "alpha": f"# Printer baseline\n\n{BASE_BODY}",
+        "beta": (
+            "# Printer baseline\n\n"
+            + BASE_BODY.replace("two hundred thirty", "two hundred twenty five")
+        ),
+        "gamma": (
+            "# Printer baseline\n\n"
+            + BASE_BODY.replace("two hundred thirty", "three hundred")
+        ),
     }
     for name, body in bodies.items():
         (tmp_path / "AI" / f"{name}.md").write_text(
@@ -304,6 +314,110 @@ def test_note_paired_once_is_not_paired_again_in_the_same_pass(
     assert len(dupes) == 1
     # Exactly one of the three notes is stubbed; the other two survive.
     assert dupes[0].path in {"AI/alpha.md", "AI/beta.md", "AI/gamma.md"}
+
+
+def _calendar_event_file(title: str, event_id: str) -> str:
+    """A Google-Calendar holiday note: shared boilerplate, distinct title.
+
+    Mirrors the live Calendar false-merges: near-identical structure and
+    boilerplate ("**When:**", "**Organiser:**", "**Source:**", link) with
+    a different event in the title and heading.
+    """
+    body = (
+        f"# {title}\n\n"
+        "**When:** 2026-12-26 → 2026-12-27\n"
+        "**Organiser:** Holidays in Australia\n"
+        "**Source:** Holidays in Australia (idriz.hax)\n"
+        f"**Link:** https://www.google.com/calendar/event?eid={event_id}\n"
+    )
+    return _note_file(
+        [
+            "type: calendar-event",
+            "status: confirmed",
+            f"summary: {title}",
+            f"title: {title}",
+        ],
+        body,
+    )
+
+
+def test_distinct_calendar_events_on_shared_boilerplate_are_not_merged(
+    tmp_path: Path,
+) -> None:
+    """Regression (2026-12-13): the 12-12 batch merged different events.
+
+    All ten Calendar false-merges matched on shared Google-Holidays
+    boilerplate while naming different events (Remembrance Day into
+    Boxing Day, Labour Day Victoria into Eight Hours Day Tasmania).
+    Body-token Jaccard alone cannot tell them apart; the detector must
+    also require title-token containment, so notes whose titles name
+    different things are never paired.
+    """
+    calendar = tmp_path / "AI" / "Calendar"
+    calendar.mkdir(parents=True)
+    (calendar / "2026-11-11_Remembrance_Day_a3aca77d.md").write_text(
+        _calendar_event_file("Remembrance Day", "remembrance-2026"),
+        encoding="utf-8",
+    )
+    (calendar / "2026-12-26_Boxing_Day_0cfe82da.md").write_text(
+        _calendar_event_file("Boxing Day", "boxing-2026"),
+        encoding="utf-8",
+    )
+    harness = _Harness(tmp_path)
+
+    report = harness.service.run()
+
+    assert report.duplicates == 0
+    assert harness.proposals() == []
+
+
+def test_recurring_series_with_contained_title_still_merges(
+    tmp_path: Path,
+) -> None:
+    """The containment rule must preserve genuine duplicates.
+
+    A recurring-series note whose title tokens are a subset of the
+    keeper's ("Weekly Meeting" inside "Top 10 priorities Weekly
+    Meeting") stays mergeable: containment holds in the loser-to-keeper
+    direction, which is the rule the spot-check record recommends.
+    """
+    (tmp_path / "AI").mkdir()
+    body_template = (
+        "Weekly sync covering the top ten priorities, blockers, and "
+        "owners for the coming week. The agenda follows the shared "
+        "template and the minutes are filed under the project folder "
+        "after every meeting is closed."
+    )
+    (tmp_path / "AI" / "top-10-priorities-weekly-meeting.md").write_text(
+        _note_file(
+            ["type: note", "status: active", "title: Top 10 priorities Weekly Meeting"],
+            f"# Top 10 priorities Weekly Meeting\n\n{body_template}\n",
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "AI" / "weekly-meeting.md").write_text(
+        _note_file(
+            ["type: note", "status: active", "title: Weekly Meeting"],
+            f"# Weekly Meeting\n\n{body_template}\n",
+        ),
+        encoding="utf-8",
+    )
+    harness = _Harness(tmp_path)
+
+    report = harness.service.run()
+
+    assert report.duplicates == 1
+    dupes = [
+        p
+        for p in harness.proposals()
+        if (p.proposal_data or {}).get("kind") == "duplicate-merge"
+    ]
+    assert len(dupes) == 1
+    # The smaller-stem note is the keeper; the contained title is the loser.
+    assert dupes[0].path == "AI/weekly-meeting.md"
+    assert (dupes[0].proposal_data or {})["duplicate_of"] == (
+        "AI/top-10-priorities-weekly-meeting.md"
+    )
 
 
 def test_read_only_folder_counts_denials(tmp_path: Path) -> None:
