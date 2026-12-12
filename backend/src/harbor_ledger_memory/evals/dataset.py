@@ -27,26 +27,28 @@ class DatasetRecord:
     source_note: str | None = None  #: note path the question was generated from
     title: str | None = None
     folder: str | None = None
+    category: str | None = None  #: capability dimension, e.g. "temporal"
 
 
 def save_dataset(records: Iterable[DatasetRecord], path: Path) -> None:
-    """Write ``records`` as JSONL, creating parent directories as needed."""
+    """Write ``records`` as JSONL, creating parent directories as needed.
+
+    The ``category`` key is omitted for uncategorised records so
+    auto-generated datasets stay byte-identical to their previous format.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as handle:
         for record in records:
-            handle.write(
-                json.dumps(
-                    {
-                        "query": record.query,
-                        "gold_paths": list(record.gold_paths),
-                        "source_note": record.source_note,
-                        "title": record.title,
-                        "folder": record.folder,
-                    },
-                    ensure_ascii=False,
-                )
-                + "\n"
-            )
+            payload: dict[str, object] = {
+                "query": record.query,
+                "gold_paths": list(record.gold_paths),
+                "source_note": record.source_note,
+                "title": record.title,
+                "folder": record.folder,
+            }
+            if record.category is not None:
+                payload["category"] = record.category
+            handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
 
 def load_records(path: Path) -> list[DatasetRecord]:
@@ -64,11 +66,15 @@ def load_records(path: Path) -> list[DatasetRecord]:
                 source_note=obj.get("source_note"),
                 title=obj.get("title"),
                 folder=obj.get("folder"),
+                category=obj.get("category"),
             )
         )
     return records
 
 
 def load_dataset(path: Path) -> list[EvalCase]:
-    """Load a dataset as runner :class:`EvalCase` values (query + gold only)."""
-    return [EvalCase(query=r.query, gold=r.gold_paths) for r in load_records(path)]
+    """Load a dataset as runner :class:`EvalCase` values (query + gold + category)."""
+    return [
+        EvalCase(query=r.query, gold=r.gold_paths, category=r.category)
+        for r in load_records(path)
+    ]

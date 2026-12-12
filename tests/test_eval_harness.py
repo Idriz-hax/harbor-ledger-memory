@@ -124,12 +124,75 @@ _CORPUS: list[tuple[str, str, str, str, str]] = [
     ),
 ]
 
+# Notes that exist only as retrieval targets for the category cases below:
+# (path, title, content, summary).  A superseded/current pair exercises the
+# temporal dimension; a two-gold pair exercises multi-hop composition.
+_EXTRA_NOTES: list[tuple[str, str, str, str]] = [
+    (
+        "Home/thermostat-schedule.md",
+        "Thermostat schedule (superseded)",
+        "Thermostat schedule, superseded: heat from 6am to 10pm at 20 degrees, "
+        "eco setback overnight, manual override dial on the hall unit.",
+        "thermostat schedule superseded",
+    ),
+    (
+        "Home/thermostat-schedule-2026.md",
+        "Thermostat schedule (current)",
+        "Current thermostat heating schedule, updated December 2026: heat from "
+        "6:30am to 9pm at 19 degrees, weekend setback, occupancy-based preheat.",
+        "thermostat heating schedule current",
+    ),
+    (
+        "Work/printer-static-ip.md",
+        "Office printer network (old)",
+        "Office printer network setup: the HP LaserJet sits at static IP "
+        "192.168.1.50 with a legacy parallel-driver workaround for scanning.",
+        "office printer static IP",
+    ),
+    (
+        "Work/printer-static-ip-2026.md",
+        "Office printer network (2026)",
+        "Printer network update 2026: the office printer moved to a DHCP "
+        "reservation and the old static IP 192.168.1.50 is retired; scanning "
+        "now goes through the vendor app.",
+        "printer DHCP reservation static IP retired",
+    ),
+]
+
+# Hand-authored category cases: (query, gold paths, category).  Kept separate
+# from _CORPUS because they are multi-gold and carry the category dimension.
+_CATEGORY_CASES: list[tuple[str, tuple[str, ...], str]] = [
+    (
+        "what is the current thermostat heating schedule",
+        ("Home/thermostat-schedule-2026.md",),
+        "temporal",
+    ),
+    (
+        "what happened to the office printer static IP address",
+        (
+            "Work/printer-static-ip.md",
+            "Work/printer-static-ip-2026.md",
+        ),
+        "multi_hop",
+    ),
+]
+
 
 def _build_service(tmp_path: Path) -> HybridRetrievalService:
     db_path = tmp_path / "harness.db"
     engine = create_database(f"sqlite:///{db_path}")
     session: Session = CatalogSession(bind=engine)
     for path, title, content, summary, _query in _CORPUS:
+        session.add(
+            Note(
+                path=path,
+                title=title,
+                content=content,
+                summary=summary,
+                content_hash="h",
+            )
+        )
+    for path, title, content, summary in _EXTRA_NOTES:
         session.add(
             Note(
                 path=path,
@@ -160,16 +223,20 @@ def test_harness_scores_synthetic_corpus(tmp_path: Path) -> None:
         )
         for path, title, _content, _summary, query in _CORPUS
     ]
+    records += [
+        DatasetRecord(query=query, gold_paths=golds, category=category)
+        for query, golds, category in _CATEGORY_CASES
+    ]
     dataset_path = tmp_path / "fixture.jsonl"
     save_dataset(records, dataset_path)
     cases = load_dataset(dataset_path)
-    assert len(cases) == len(_CORPUS)
+    assert len(cases) == len(_CORPUS) + len(_CATEGORY_CASES)
 
     def retrieve(query: str) -> list[str]:
         return [candidate.path for candidate in service.seeds(query)]
 
     report = score_dataset(cases, retrieve, ks=(1, 3, 5))
-    assert report.num_cases == len(_CORPUS)
+    assert report.num_cases == len(_CORPUS) + len(_CATEGORY_CASES)
     # Measured current performance is 1.000 across the board; thresholds sit
     # just under perfect so a real regression fails while a single tie-break
     # miss does not.
@@ -177,12 +244,27 @@ def test_harness_scores_synthetic_corpus(tmp_path: Path) -> None:
     assert report.recall_at_k[3] >= 0.9, report.recall_at_k
     assert report.recall_at_k[5] >= 0.95, report.recall_at_k
     assert report.mrr >= 0.9, report.mrr
+    # The category dimension flows end to end through dataset -> runner.
+    assert set(report.per_category) == {"recall", "temporal", "multi_hop"}
+    assert report.per_category["temporal"].num_cases == 1
+    assert report.per_category["multi_hop"].num_cases == 1
+    # The temporal case must prefer the current note over the superseded one.
+    assert report.per_category["temporal"].recall_at_k[1] >= 0.9, report.per_category[
+        "temporal"
+    ].recall_at_k
+    # Both golds of the multi-hop case must surface in the top 3.
+    assert report.per_category["multi_hop"].recall_at_k[3] >= 0.9, report.per_category[
+        "multi_hop"
+    ].recall_at_k
 
 
 def test_every_gold_is_retrieved_at_all(tmp_path: Path) -> None:
     """Sanity: each query's gold note is at least a candidate (not dropped)."""
     service = _build_service(tmp_path)
-    for _path, _title, _content, _summary, query in _CORPUS:
-        gold = next(p for p, _t, _c, _s, q in _CORPUS if q == query)
+    for path, _title, _content, _summary, query in _CORPUS:
         paths = [c.path for c in service.seeds(query)]
-        assert gold in paths, f"gold {gold} missing for query {query!r}"
+        assert path in paths, f"gold {path} missing for query {query!r}"
+    for query, golds, _category in _CATEGORY_CASES:
+        paths = [c.path for c in service.seeds(query)]
+        for gold in golds:
+            assert gold in paths, f"gold {gold} missing for query {query!r}"

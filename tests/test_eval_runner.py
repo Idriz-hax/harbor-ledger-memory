@@ -62,5 +62,45 @@ def test_per_case_report_exposes_rank_of_gold() -> None:
     assert case_score.recall[3] == pytest.approx(1.0)
 
 
+def test_per_category_breakdown() -> None:
+    cases = [
+        EvalCase(query="q1", gold=("a.md",), category="temporal"),
+        EvalCase(query="q2", gold=("b.md",), category="temporal"),
+        EvalCase(query="q3", gold=("c.md",), category="multi_hop"),
+    ]
+
+    def fake_retrieve(query: str) -> list[str]:
+        return {"q1": ["a.md"], "q2": ["x.md"], "q3": ["c.md", "d.md"]}[query]
+
+    report = score_dataset(cases, fake_retrieve, ks=(1,))
+    # Per-category scores isolate capability regressions.
+    temporal = report.per_category["temporal"]
+    assert temporal.num_cases == 2
+    assert temporal.recall_at_k[1] == pytest.approx(0.5)
+    assert temporal.mrr == pytest.approx(0.5)
+    multi = report.per_category["multi_hop"]
+    assert multi.num_cases == 1
+    assert multi.recall_at_k[1] == pytest.approx(1.0)
+    # The aggregate still spans every case.
+    assert report.num_cases == 3
+    assert report.recall_at_k[1] == pytest.approx(2 / 3)
+
+
+def test_uncategorised_cases_group_under_recall() -> None:
+    """Cases without a category bucket under "recall" so the breakdown
+    always sums back to the full dataset."""
+    cases = [EvalCase(query="q", gold=("a.md",))]
+    report = score_dataset(cases, lambda _q: ["a.md"], ks=(1,))
+    assert set(report.per_category) == {"recall"}
+    assert report.per_category["recall"].num_cases == 1
+    assert report.per_category["recall"].recall_at_k[1] == pytest.approx(1.0)
+
+
+def test_case_score_carries_category() -> None:
+    cases = [EvalCase(query="q", gold=("a.md",), category="contradiction")]
+    report = score_dataset(cases, lambda _q: ["a.md"], ks=(1,))
+    assert report.cases[0].category == "contradiction"
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(__import__("pytest").main([__file__, "-v"]))
