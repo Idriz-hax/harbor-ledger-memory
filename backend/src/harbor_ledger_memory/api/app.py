@@ -96,7 +96,9 @@ from harbor_ledger_memory.services.maintenance import (
 )
 from harbor_ledger_memory.services.memory import MemoryService
 from harbor_ledger_memory.services.memory_marks import MemoryMarkService, token_scope
+from harbor_ledger_memory.services.proactive import ProactiveSurfacingService
 from harbor_ledger_memory.services.query import QueryService
+from harbor_ledger_memory.services.retrieval import HybridRetrievalService
 from harbor_ledger_memory.services.scan import ScanService, visible_scan_paths
 from harbor_ledger_memory.services.status import (
     CatalogStatusService,
@@ -534,6 +536,47 @@ class MaintenanceReportResponse(BaseModel):
     changes: list[MaintenanceChangeResponse]
 
 
+class ConsolidationReportResponse(BaseModel):
+    """Counts from one consolidation pass (mirrors ``ConsolidationReport``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    duplicates: int
+    supersessions: int
+    clusters: int
+    denied: int
+    skipped: int
+    proposals: int
+
+
+class SurfaceRequest(BaseModel):
+    """Body for the proactive-surfacing endpoint."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    trigger: Literal["session_start", "mark_retrigger", "changes"]
+    query: str | None = None
+
+
+class SurfaceItem(BaseModel):
+    """One surfaced note: path, why it surfaced, and its evidence."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    trigger_kind: str
+    evidence: str
+
+
+class SurfaceResponse(BaseModel):
+    """Items worth the caller's attention for one trigger."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    trigger: str
+    items: list[SurfaceItem]
+
+
 class ScanResponse(BaseModel):
     """Concise result of a triggered full scan."""
 
@@ -772,6 +815,21 @@ def create_app(
     The only application data touched by the status endpoint is the catalog
     configured in ``settings.database_url``. Vault files are not opened.
     """
+
+    # Application lifecycle logs (scan, consolidation, maintenance) must
+    # reach stdout so journald captures them. uvicorn configures only its
+    # own loggers; without a handler here, package INFO records fall
+    # through to the WARNING-only lastResort handler and vanish.
+    app_logger = logging.getLogger("harbor_ledger_memory")
+    if not any(
+        isinstance(handler, logging.StreamHandler) for handler in app_logger.handlers
+    ):
+        stream_handler = logging.StreamHandler(sys.stdout)
+        stream_handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+        )
+        app_logger.addHandler(stream_handler)
+    app_logger.setLevel(logging.INFO)
 
     activity_service = ActivityService(
         settings.database_url, retention_days=settings.activity_retention_days
@@ -1765,6 +1823,109 @@ def create_app(
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        finally:
+            session.close()
+
+    @application.post(
+        "/api/v1/consolidate",
+        response_model=ConsolidationReportResponse,
+        dependencies=[Depends(require_any_write)],
+    )
+    def run_consolidation(  # pyright: ignore[reportUnusedFunction]
+        auth: AuthContext = Depends(authenticated),
+    ) -> ConsolidationReportResponse:
+        """Run the deterministic consolidation pass on demand.
+
+        The nightly pass (daily consistency scan followed by consolidation)
+        runs in-process inside the lifespan; this exposes the same pass to
+        operators and tests. Propose-only: nothing reaches the vault unless
+        the proposals are approved (or the folder policy is auto-write).
+        """
+        engine = get_database(settings.database_url)
+        session = CatalogSession(bind=engine)
+        try:
+            boundary = VaultBoundary(settings)
+            mutations = VaultMutationService.from_settings(
+                session,
+                settings,
+                activity_service=activity_service,
+                live_traversal=live_traversal,
+            )
+            service = ConsolidationService(boundary, session, mutations)
+            report = service.run(policy=auth.policy)
+        finally:
+            session.close()
+        logger.info(
+            "Consolidation complete: duplicates=%d supersessions=%d "
+            "clusters=%d denied=%d skipped=%d proposals=%d",
+            report.duplicates,
+            report.supersessions,
+            report.clusters,
+            report.denied,
+            report.skipped,
+            report.proposals,
+        )
+        return ConsolidationReportResponse.model_validate(report.to_dict())
+
+    @application.post(
+        "/api/v1/surface",
+        response_model=SurfaceResponse,
+        dependencies=[Depends(require_any_write)],
+    )
+    def surface_memories(  # pyright: ignore[reportUnusedFunction]
+        request: SurfaceRequest,
+        auth: AuthContext = Depends(authenticated),
+    ) -> SurfaceResponse:
+        """Proactive surfacing over HTTP.
+
+        Mirrors the ``surface_proactive`` MCP tool: notes worth the
+        caller's attention for *trigger* under the caller's scope,
+        honouring per-scope cooldowns and watermarks. The nightly team
+        loop calls it with ``trigger="changes"``; agents call it at
+        session start.
+        """
+        boundary = VaultBoundary(settings)
+
+        def can_read(path: str) -> bool:
+            return boundary.is_admitted(path) and auth.policy.can_read(path)
+
+        scope = token_scope(
+            auth.record.id if auth.record else None,
+            agent_principal=auth.record.agent_principal if auth.record else None,
+        )
+
+        engine = get_database(settings.database_url)
+        session = CatalogSession(bind=engine)
+        try:
+            service = ProactiveSurfacingService(
+                session,
+                can_read=can_read,
+                activity=activity_service,
+                marks=MemoryMarkService(session),
+                retrieval=HybridRetrievalService(
+                    session,
+                    settings=settings.retrieval,
+                    memory_settings=settings.memory,
+                    path_filter=can_read,
+                ),
+            )
+            try:
+                items = service.surface(
+                    scope, trigger=request.trigger, query=request.query
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            return SurfaceResponse(
+                trigger=request.trigger,
+                items=[
+                    SurfaceItem(
+                        path=item.path,
+                        trigger_kind=item.trigger_kind,
+                        evidence=item.evidence,
+                    )
+                    for item in items
+                ],
+            )
         finally:
             session.close()
 
