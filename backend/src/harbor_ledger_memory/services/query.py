@@ -257,32 +257,44 @@ class QueryService:
         touched_paths = {memory.path for memory in selected} | {
             node.path for node in activated
         }
-        self._activity_service.record(
-            "query",
-            {
-                "query": request.query,
-                "trace_id": str(trace_uuid),
-                "selected_paths": [memory.path for memory in selected],
-                "total_estimated_tokens": total_tokens,
-                "scope_kind": request.scope_kind,
-                "scope_id": request.scope_id,
-                "as_of": request.as_of,
-                "graph_refs": graph_refs(touched_paths),
-                "graph_path": _activation_segments(activated),
-            },
-        )
-        for memory in selected:
-            self._activity_service.record(
-                "memory_access",
+        # Stage every event into one transaction, commit once, then fan
+        # out: one fsync per query instead of one per event.  The activity
+        # service owns its session when built from a URL and shares the
+        # query session when built from one — either way the batch commits
+        # atomically through its own session.
+        activity_messages = [
+            self._activity_service.stage(
+                "query",
                 {
-                    "action": "query_result",
-                    "path": memory.path,
-                    "tool": "query",
+                    "query": request.query,
+                    "trace_id": str(trace_uuid),
+                    "selected_paths": [memory.path for memory in selected],
+                    "total_estimated_tokens": total_tokens,
                     "scope_kind": request.scope_kind,
                     "scope_id": request.scope_id,
-                    "trace_id": str(trace_uuid),
+                    "as_of": request.as_of,
+                    "graph_refs": graph_refs(touched_paths),
+                    "graph_path": _activation_segments(activated),
                 },
-            )
+            ),
+            *[
+                self._activity_service.stage(
+                    "memory_access",
+                    {
+                        "action": "query_result",
+                        "path": memory.path,
+                        "tool": "query",
+                        "scope_kind": request.scope_kind,
+                        "scope_id": request.scope_id,
+                        "trace_id": str(trace_uuid),
+                    },
+                )
+                for memory in selected
+            ],
+        ]
+        self._activity_service.session.commit()
+        for message in activity_messages:
+            self._activity_service.publish(message)
 
         # --- Stage 6: Build and return result ---
         return QueryResult(
