@@ -58,7 +58,11 @@ from harbor_ledger_memory.api.auth import (
 )
 from harbor_ledger_memory.api.mcp_server import build_mcp_server
 from harbor_ledger_memory.api.routes.feedback import FeedbackRequest, FeedbackResponse
-from harbor_ledger_memory.catalog.database import CatalogSession, create_database
+from harbor_ledger_memory.catalog.database import (
+    CatalogSession,
+    create_database,
+    get_database,
+)
 from harbor_ledger_memory.catalog.models import (
     MemoryWriteProposal,
     QueryTrace,
@@ -1306,7 +1310,7 @@ def create_app(
         auth: AuthContext = Depends(authenticated),
     ) -> StatusResponse:
         boundary = VaultBoundary(settings)
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             catalog_status = CatalogStatusService(
@@ -1317,7 +1321,6 @@ def create_app(
             ).read()
         finally:
             session.close()
-            engine.dispose()
         payload = token_status_payload(auth.policy, settings, catalog_status)
         return StatusResponse.model_validate(payload)
 
@@ -1427,7 +1430,7 @@ def create_app(
                 detail="note unavailable",
                 headers={"Cache-Control": "no-store"},
             )
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             history = NoteHistoryService(
@@ -1462,7 +1465,6 @@ def create_app(
                 views = history.history(identity.as_posix())
         finally:
             session.close()
-            engine.dispose()
         if not views:
             raise HTTPException(
                 status_code=404,
@@ -1592,7 +1594,7 @@ def create_app(
         the global ``settings.folder_rules`` are a draft template for the
         UI and never enforce.
         """
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             service = VaultMutationService.from_settings(
@@ -1615,13 +1617,12 @@ def create_app(
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @application.post("/api/v1/moves", response_model=WriteProposalResponse)
     def create_move(  # pyright: ignore[reportUnusedFunction]
         request: MoveRequest, auth: AuthContext = Depends(authenticated)
     ) -> WriteProposalResponse:
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             service = VaultMutationService.from_settings(
@@ -1643,13 +1644,12 @@ def create_app(
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @application.post("/api/v1/deletes", response_model=WriteProposalResponse)
     def create_delete(  # pyright: ignore[reportUnusedFunction]
         request: DeleteRequest, auth: AuthContext = Depends(authenticated)
     ) -> WriteProposalResponse:
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             service = VaultMutationService.from_settings(
@@ -1668,7 +1668,6 @@ def create_app(
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @application.post(
         "/api/v1/maintenance/tidy",
@@ -1680,7 +1679,7 @@ def create_app(
         auth: AuthContext = Depends(authenticated),
     ) -> MaintenanceReportResponse:
         """Run the LLM-backed tidy pass; writes enter the proposal queue."""
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             service = MaintenanceService.from_settings(
@@ -1698,7 +1697,6 @@ def create_app(
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @application.post(
         "/api/v1/maintenance/claims",
@@ -1715,7 +1713,7 @@ def create_app(
         blocks; contradictions against active claims are annotated on
         each proposal, never blocking.
         """
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             service = MaintenanceService.from_settings(
@@ -1733,7 +1731,6 @@ def create_app(
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @application.post(
         "/api/v1/maintenance/distill",
@@ -1748,7 +1745,7 @@ def create_app(
         text = (request.text or "").strip()
         if not text:
             raise HTTPException(status_code=422, detail="text is required")
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             service = MaintenanceService.from_settings(
@@ -1770,7 +1767,6 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @application.post(
         "/api/v1/agent/writes",
@@ -1818,7 +1814,7 @@ def create_app(
             raise HTTPException(413, "path too large", headers=response_headers)
         if content_bytes > 65536:
             raise HTTPException(413, "content too large", headers=response_headers)
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             service = VaultMutationService.from_settings(
@@ -1879,7 +1875,6 @@ def create_app(
             raise HTTPException(403, str(exc), headers=response_headers) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @application.get(
         "/api/v1/agent/writes/pending",
@@ -1893,7 +1888,7 @@ def create_app(
         auth: AuthContext = Depends(authenticated),
     ) -> dict[str, object]:
         response.headers["Cache-Control"] = "no-store"
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             query = session.query(
@@ -1926,13 +1921,12 @@ def create_app(
             }
         finally:
             session.close()
-            engine.dispose()
 
     def resolve_agent_proposal(id: int, auth: AuthContext, approve: bool) -> Response:
         headers = {"Cache-Control": "no-store"}
         if auth.record is None or not auth.record.approve_own_proposals:
             raise HTTPException(403, "proposal approval unavailable", headers=headers)
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             existing = session.get(MemoryWriteProposal, id)
@@ -1981,7 +1975,6 @@ def create_app(
             raise HTTPException(409, "proposal unavailable", headers=headers) from None
         finally:
             session.close()
-            engine.dispose()
 
     @application.post(
         "/api/v1/agent/writes/{id}/approve",
@@ -2014,7 +2007,7 @@ def create_app(
         newest ``requested_at`` first, tie-broken by newest id.  Proposals
         whose path the token cannot read are swept out.
         """
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             pending = (
@@ -2046,7 +2039,6 @@ def create_app(
             )
         finally:
             session.close()
-            engine.dispose()
 
     @application.post(
         "/api/v1/writes/{id}/approve",
@@ -2057,7 +2049,7 @@ def create_app(
         auth: AuthContext = Depends(authenticated),
     ) -> WriteProposalResponse:
         """Approve a pending proposal and apply the vault write."""
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             existing = session.get(MemoryWriteProposal, id)
@@ -2086,7 +2078,6 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @application.post(
         "/api/v1/writes/{id}/reject",
@@ -2097,7 +2088,7 @@ def create_app(
         auth: AuthContext = Depends(authenticated),
     ) -> WriteProposalResponse:
         """Reject a pending proposal without touching the vault."""
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             existing = session.get(MemoryWriteProposal, id)
@@ -2124,7 +2115,6 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     def _token_actor(auth: AuthContext) -> dict[str, str | None] | None:
         if auth.record is not None:
@@ -2244,7 +2234,7 @@ def create_app(
         auth: AuthContext = Depends(authenticated),
     ) -> GraphSnapshotResponse:
         """Return the structural graph snapshot, read-swept by the token."""
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             snapshot = GraphProjectionService(session).snapshot(
@@ -2252,7 +2242,6 @@ def create_app(
             )
         finally:
             session.close()
-            engine.dispose()
         return GraphSnapshotResponse(
             nodes=[
                 GraphNodeResponse(
@@ -2321,7 +2310,7 @@ def create_app(
         cursor: str | None = Query(None),
         auth: AuthContext = Depends(authenticated),
     ) -> GraphViewResponse:
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             try:
@@ -2344,7 +2333,6 @@ def create_app(
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
         return GraphViewResponse(
             level=view.level,
             scope=view.scope,
@@ -2379,7 +2367,7 @@ def create_app(
         auth: AuthContext = Depends(authenticated),
     ) -> QueryResult:
         """Execute a transparent memory query, read-swept by the token."""
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             boundary = VaultBoundary(settings)
@@ -2408,7 +2396,6 @@ def create_app(
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
         kept = [
             memory
             for memory in result.selected_memories
@@ -2497,7 +2484,7 @@ def create_app(
         ``via_path`` edge endpoint) the token cannot read are swept out, so
         the replay leaks no unreadable path.
         """
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             trace = (
@@ -2550,7 +2537,6 @@ def create_app(
             )
         finally:
             session.close()
-            engine.dispose()
 
     @application.post(
         "/api/v1/feedback",
@@ -2560,7 +2546,7 @@ def create_app(
         auth: AuthContext = Depends(require_any_write),
     ) -> FeedbackResponse:
         """Record explicit feedback without changing ranking weights."""
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             boundary = VaultBoundary(settings)
@@ -2601,11 +2587,10 @@ def create_app(
             )
         finally:
             session.close()
-            engine.dispose()
 
     @application.get("/api/v1/marks")
     def marks_list(auth: AuthContext = Depends(authenticated)) -> list[dict[str, Any]]:
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             scope = _auth_scope(auth)
@@ -2628,14 +2613,13 @@ def create_app(
             ]
         finally:
             session.close()
-            engine.dispose()
 
     @application.post("/api/v1/marks/pin")
     def mark_pin(  # pyright: ignore[reportUnusedFunction]
         request: MemoryMarkRequest,
         auth: AuthContext = Depends(require_any_write),
     ) -> dict[str, Any]:
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             scope = _auth_scope(auth)
@@ -2660,13 +2644,12 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @application.post("/api/v1/marks/reset")
     def marks_reset(  # pyright: ignore[reportUnusedFunction]
         auth: AuthContext = Depends(require_any_write),
     ) -> dict[str, Any]:
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             scope = _auth_scope(auth)
@@ -2679,7 +2662,6 @@ def create_app(
             return {"reset_count": count}
         finally:
             session.close()
-            engine.dispose()
 
     @application.get("/api/v1/marks/status")
     def marks_status(  # pyright: ignore[reportUnusedFunction]
@@ -2697,14 +2679,13 @@ def create_app(
         dependencies=[Depends(authenticated)],
     )
     def cache_status() -> CacheStatusResponse:  # pyright: ignore[reportUnusedFunction]
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             memory = MemoryService(session, settings.memory)
             candidates = memory.cache_candidates()
         finally:
             session.close()
-            engine.dispose()
         return CacheStatusResponse(
             entry_count=len(candidates),
             capacity=settings.memory.short_term_capacity,
@@ -2716,7 +2697,7 @@ def create_app(
     def status_page(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         _require_ui_page(request)
         boundary = VaultBoundary(settings)
-        engine = create_database(settings.database_url)
+        engine = get_database(settings.database_url)
         session = CatalogSession(bind=engine)
         try:
             catalog_status = CatalogStatusService(
@@ -2724,7 +2705,6 @@ def create_app(
             ).read()
         finally:
             session.close()
-            engine.dispose()
 
         memory_engine = create_database(settings.database_url)
         memory_session = CatalogSession(bind=memory_engine)

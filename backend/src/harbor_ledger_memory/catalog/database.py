@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Iterable, Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
@@ -93,6 +94,41 @@ def create_database(url: str) -> Engine:
     Base.metadata.create_all(engine)
     _ensure_fts(engine)
     return engine
+
+
+_SHARED_ENGINES: dict[str, Engine] = {}
+_SHARED_ENGINES_LOCK = threading.Lock()
+_SHARED_ENGINES_MAX = 16
+
+
+def get_database(url: str) -> Engine:
+    """Return the shared engine for ``url``, constructing it at most once.
+
+    Request-serving paths (REST endpoints, MCP tool calls) reuse one engine
+    and its connection pool instead of constructing — and disposing — an
+    engine per request: :func:`create_database` re-runs the schema check,
+    the WAL pragma and the FTS DDL every time, and a disposed pool pays the
+    SQLite connect cost on the next request. One-shot callers (CLI commands,
+    startup recovery, scheduled jobs) keep using :func:`create_database`
+    and dispose their own engine.
+
+    The cache is keyed by the resolved URL, so distinct databases (tests,
+    per-vault instances) get distinct engines. Past the cap the oldest
+    entry is evicted and disposed.
+    """
+
+    resolved = resolve_database_url(url)
+    with _SHARED_ENGINES_LOCK:
+        engine = _SHARED_ENGINES.get(resolved)
+        if engine is not None:
+            return engine
+        engine = create_database(resolved)
+        _SHARED_ENGINES[resolved] = engine
+        while len(_SHARED_ENGINES) > _SHARED_ENGINES_MAX:
+            oldest = next(iter(_SHARED_ENGINES))
+            _SHARED_ENGINES[oldest].dispose()
+            del _SHARED_ENGINES[oldest]
+        return engine
 
 
 def resolve_database_url(url: str, *, base_dir: Path | None = None) -> str:

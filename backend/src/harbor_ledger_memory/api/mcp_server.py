@@ -20,7 +20,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from harbor_ledger_memory.api.auth import hlm_internal_request, hlm_mcp_token
-from harbor_ledger_memory.catalog.database import CatalogSession, create_database
+from harbor_ledger_memory.catalog.database import CatalogSession, get_database
 from harbor_ledger_memory.catalog.models import MemoryWriteProposal
 from harbor_ledger_memory.config import (
     FolderAccess,
@@ -161,8 +161,12 @@ def build_mcp_server(
     )
 
     def _open_session():
-        """Open a catalog session for a single tool call (mirrors the REST routes)."""
-        engine = create_database(settings.database_url)
+        """Open a catalog session for a single tool call (mirrors the REST routes).
+
+        The engine is shared via ``get_database``; callers close the session
+        but must not dispose the engine.
+        """
+        engine = get_database(settings.database_url)
         return engine, CatalogSession(bind=engine)
 
     def _vault_prefix(prefix: str) -> PurePosixPath | None:
@@ -203,7 +207,8 @@ def build_mcp_server(
     ) -> tuple[Engine, Session, NoteHistoryService]:
         """Build a policy-filtered history service plus its engine/session.
 
-        Returns ``(engine, session, history)``; the caller closes both.
+        Returns ``(engine, session, history)``; the caller closes the session
+        and leaves the shared engine alone.
         """
         engine, session = _open_session()
         boundary = VaultBoundary(settings)
@@ -264,7 +269,7 @@ def build_mcp_server(
         def readable_admitted(path: str) -> bool:
             return boundary.is_admitted(path) and policy.can_read(path)
 
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             service = QueryService(
                 session,
@@ -298,7 +303,6 @@ def build_mcp_server(
             return result.model_dump_json(indent=2)
         finally:
             session.close()
-            engine.dispose()
 
     @mcp.tool()
     def feedback(  # pyright: ignore[reportUnusedFunction]
@@ -310,7 +314,7 @@ def build_mcp_server(
         policy = _policy()
         if not policy.has_any_write():
             raise ToolError("token has no write access")
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             boundary = VaultBoundary(settings)
             scope = _scope()
@@ -351,7 +355,6 @@ def build_mcp_server(
             )
         finally:
             session.close()
-            engine.dispose()
 
     @mcp.tool()
     def marks_list() -> str:  # pyright: ignore[reportUnusedFunction]
@@ -359,7 +362,7 @@ def build_mcp_server(
         scope = _scope()
         policy = _policy()
         boundary = VaultBoundary(settings)
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             marks = MemoryMarkService(session).list_marks(
                 scope,
@@ -374,7 +377,6 @@ def build_mcp_server(
             )
         finally:
             session.close()
-            engine.dispose()
 
     @mcp.tool()
     def mark_pin(trace_id: str, path: str) -> str:  # pyright: ignore[reportUnusedFunction]
@@ -384,7 +386,7 @@ def build_mcp_server(
             raise ToolError("token has no write access")
         scope = _scope()
         boundary = VaultBoundary(settings)
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             mark = MemoryMarkService(session).create_mark(
                 scope,
@@ -399,7 +401,6 @@ def build_mcp_server(
             raise ToolError(str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @mcp.tool()
     def marks_reset() -> str:  # pyright: ignore[reportUnusedFunction]
@@ -409,7 +410,7 @@ def build_mcp_server(
             raise ToolError("token has no write access")
         scope = _scope()
         boundary = VaultBoundary(settings)
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             count = MemoryMarkService(session).reset(
                 scope,
@@ -419,7 +420,6 @@ def build_mcp_server(
             return json.dumps({"reset_count": count})
         finally:
             session.close()
-            engine.dispose()
 
     @mcp.tool()
     def status() -> str:  # pyright: ignore[reportUnusedFunction]
@@ -432,7 +432,7 @@ def build_mcp_server(
             only lists folder rules this token can read.
         """
         policy = _policy()
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             catalog = CatalogStatusService(
                 session,
@@ -447,7 +447,6 @@ def build_mcp_server(
             )
         finally:
             session.close()
-            engine.dispose()
 
     @mcp.tool()
     def settings_snapshot() -> str:  # pyright: ignore[reportUnusedFunction]
@@ -491,7 +490,7 @@ def build_mcp_server(
             ) from exc
         if not policy.can_read(candidate.as_posix()):
             return "[]"
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             graph = GraphBuilder(
                 session,
@@ -505,7 +504,6 @@ def build_mcp_server(
             return json.dumps(kept, indent=2, default=str)
         finally:
             session.close()
-            engine.dispose()
 
     def _read_note(path: str, policy: AccessPolicy, tool: str) -> dict[str, object]:
         boundary = VaultBoundary(settings)
@@ -704,12 +702,11 @@ def build_mcp_server(
         policy = _policy()
         scope = _scope()
         posix = _validate_note_path(path, policy)
-        engine, session, history = _temporal_service(policy)
+        _, session, history = _temporal_service(policy)
         try:
             views = history.history(posix)
         finally:
             session.close()
-            engine.dispose()
         activity_service.record(
             "memory_access",
             {
@@ -748,7 +745,7 @@ def build_mcp_server(
         policy = _policy()
         scope = _scope()
         posix = _validate_note_path(path, policy)
-        engine, session, history = _temporal_service(policy)
+        _, session, history = _temporal_service(policy)
         try:
             try:
                 view = history.believed_as_of(posix, instant)
@@ -756,7 +753,6 @@ def build_mcp_server(
                 raise ToolError(str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
         activity_service.record(
             "memory_access",
             {
@@ -803,7 +799,7 @@ def build_mcp_server(
         """
         policy = _policy()
         scope = _scope()
-        engine, session, history = _temporal_service(policy)
+        _, session, history = _temporal_service(policy)
         try:
             try:
                 views = history.corpus_changes(since, limit=limit)
@@ -811,7 +807,6 @@ def build_mcp_server(
                 raise ToolError(str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
         activity_service.record(
             "memory_access",
             {
@@ -863,7 +858,7 @@ def build_mcp_server(
             tool error.
         """
         scope = _scope()
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             try:
                 digest = compute_change_digest(session, since, limit=limit)
@@ -871,7 +866,6 @@ def build_mcp_server(
                 raise ToolError(str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
         activity_service.record(
             "memory_access",
             {
@@ -943,7 +937,7 @@ def build_mcp_server(
             proposals.
         """
         policy = _policy()
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             boundary = VaultBoundary(settings)
             mutations = VaultMutationService.from_settings(
@@ -957,7 +951,6 @@ def build_mcp_server(
             return json.dumps(report.to_dict())
         finally:
             session.close()
-            engine.dispose()
 
     @mcp.tool()
     def maintain(  # pyright: ignore[reportUnusedFunction]
@@ -987,7 +980,7 @@ def build_mcp_server(
         if mode not in ("tidy", "claims"):
             raise ToolError(f"unknown maintenance mode {mode!r} (tidy or claims)")
         policy = _policy()
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             service = MaintenanceService.from_settings(
                 session,
@@ -1006,7 +999,6 @@ def build_mcp_server(
             raise ToolError(str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @mcp.tool()
     def distill(  # pyright: ignore[reportUnusedFunction]
@@ -1031,7 +1023,7 @@ def build_mcp_server(
             denied/skipped counts, and per-change detail.
         """
         policy = _policy()
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             service = MaintenanceService.from_settings(
                 session,
@@ -1045,7 +1037,6 @@ def build_mcp_server(
             raise ToolError(str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @mcp.tool()
     def surface_proactive(  # pyright: ignore[reportUnusedFunction]
@@ -1079,7 +1070,7 @@ def build_mcp_server(
         def can_read(path: str) -> bool:
             return boundary.is_admitted(path) and policy.can_read(path)
 
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             service = ProactiveSurfacingService(
                 session,
@@ -1110,7 +1101,6 @@ def build_mcp_server(
             )
         finally:
             session.close()
-            engine.dispose()
 
     def _mutation_call(
         operation: str,
@@ -1123,7 +1113,7 @@ def build_mcp_server(
         caller = _token_record()
         if operation == "request":
             assert path is not None
-            preflight_engine, preflight_session = _open_session()
+            _, preflight_session = _open_session()
             try:
                 preflight_service = VaultMutationService.from_settings(
                     preflight_session,
@@ -1138,9 +1128,8 @@ def build_mcp_server(
                         )
             finally:
                 preflight_session.close()
-                preflight_engine.dispose()
         elif proposal_id is not None:
-            engine, session = _open_session()
+            _, session = _open_session()
             try:
                 existing = session.get(MemoryWriteProposal, proposal_id)
                 if existing is None:
@@ -1170,8 +1159,7 @@ def build_mcp_server(
                         raise ToolError("proposal was created by a different token")
             finally:
                 session.close()
-                engine.dispose()
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             service = VaultMutationService.from_settings(
                 session,
@@ -1199,7 +1187,6 @@ def build_mcp_server(
             raise ToolError(str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @mcp.tool()
     def propose_write(path: str, content: str) -> str:  # pyright: ignore[reportUnusedFunction]
@@ -1218,7 +1205,7 @@ def build_mcp_server(
         """Propose a policy-checked move and review its link/index rewrites."""
         policy = _policy()
         caller = _token_record()
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             service = VaultMutationService.from_settings(
                 session,
@@ -1237,14 +1224,13 @@ def build_mcp_server(
             raise ToolError(str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @mcp.tool()
     def propose_delete(path: str) -> str:  # pyright: ignore[reportUnusedFunction]
         """Create an explicit version-checked delete proposal; never auto-applies."""
         policy = _policy()
         caller = _token_record()
-        engine, session = _open_session()
+        _, session = _open_session()
         try:
             service = VaultMutationService.from_settings(
                 session,
@@ -1260,7 +1246,6 @@ def build_mcp_server(
             raise ToolError(str(exc)) from exc
         finally:
             session.close()
-            engine.dispose()
 
     @mcp.tool()
     def approve_proposal(proposal_id: int) -> str:  # pyright: ignore[reportUnusedFunction]
