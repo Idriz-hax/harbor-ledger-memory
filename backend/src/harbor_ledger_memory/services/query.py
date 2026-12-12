@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import uuid4
@@ -64,6 +64,7 @@ class QueryService:
         memory_settings: MemorySettings | None = None,
         vault_path: Path | None = None,
         path_filter: Callable[[str], bool] | None = None,
+        graph_cache_key: Hashable | None = None,
         activity_service: ActivityService | None = None,
         live_traversal: Any | None = None,
     ) -> None:
@@ -74,6 +75,7 @@ class QueryService:
         self._memory_settings = memory_settings or MemorySettings()
         self._vault_path = vault_path
         self._path_filter = path_filter
+        self._graph_cache_key = graph_cache_key
         self._activity_service = activity_service or ActivityService(self._session)
         self._live_traversal = live_traversal or NullLiveTraversalPublisher()
 
@@ -124,7 +126,11 @@ class QueryService:
         activated: tuple[ActivatedNode, ...] = ()
         graph: nx.MultiDiGraph[str] | None = None
         if seeds:
-            graph = GraphBuilder(self._session, path_filter=self._path_filter).build()
+            graph = GraphBuilder(
+                self._session,
+                path_filter=self._path_filter,
+                cache_key=self._graph_cache_key,
+            ).build()
             activated = spread_activation(
                 graph,
                 seeds,

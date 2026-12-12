@@ -6,6 +6,8 @@ from pathlib import Path, PurePosixPath
 from queue import Empty
 
 from sqlalchemy import FromClause, String, Text, select
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
 from harbor_ledger_memory.catalog.database import CatalogSession, create_database
 from harbor_ledger_memory.catalog.models import (
@@ -678,3 +680,79 @@ def test_memory_write_proposal_columns_match_historical_schema() -> None:
     assert _column_length(table, "applying_at") == 128
     assert _column_length(table, "applied_content_hash") == 64
     assert isinstance(table.c["failure_reason"].type, Text)
+
+
+def test_query_graph_cache_key_preserves_selection(tmp_path: Path) -> None:
+    """A keyed query is result-identical to an unkeyed one.
+
+    Two byte-identical catalogs keep short-term-memory state equal, so
+    any difference in the selection comes from the graph cache itself.
+    """
+
+    def build(db_name: str) -> tuple[Engine, Session]:
+        engine = create_database(f"sqlite:///{tmp_path / db_name}.db")
+        session = CatalogSession(bind=engine)
+        session.add_all(
+            [
+                Note(
+                    path="Public/one.md",
+                    title="One",
+                    content="distinct phrase alpha",
+                    summary="distinct phrase alpha",
+                    frontmatter_json="{}",
+                    content_hash="alpha",
+                ),
+                Note(
+                    path="Public/two.md",
+                    title="Two",
+                    content="distinct phrase beta",
+                    summary=None,
+                    frontmatter_json="{}",
+                    content_hash="beta",
+                ),
+            ]
+        )
+        session.commit()
+        return engine, session
+
+    def selection(result: QueryResult) -> tuple:
+        return tuple(
+            (
+                memory.path,
+                round(memory.retrieval_score, 9),
+                round(memory.activation_score, 9),
+            )
+            for memory in result.selected_memories
+        )
+
+    unkeyed_engine, unkeyed_session = build("unkeyed")
+    keyed_engine, keyed_session = build("keyed")
+    try:
+        policy = AccessPolicy(
+            [FolderRule(path=PurePosixPath("."), access=FolderAccess.AUTO_WRITE)]
+        )
+        unkeyed = QueryService(
+            unkeyed_session, path_filter=lambda path: True
+        ).query(QueryRequest(query="distinct phrase alpha"))
+        keyed = QueryService(
+            keyed_session,
+            path_filter=lambda path: True,
+            graph_cache_key=policy.graph_cache_key(),
+        ).query(QueryRequest(query="distinct phrase alpha"))
+        again = QueryService(
+            keyed_session,
+            path_filter=lambda path: True,
+            graph_cache_key=policy.graph_cache_key(),
+        ).query(QueryRequest(query="distinct phrase alpha"))
+        assert selection(keyed)
+        assert selection(keyed) == selection(again)
+        assert selection(keyed) == selection(unkeyed)
+        assert keyed.excluded_nodes == again.excluded_nodes
+        assert keyed.excluded_nodes == unkeyed.excluded_nodes
+        assert keyed.total_estimated_tokens == again.total_estimated_tokens
+        assert keyed.total_estimated_tokens == unkeyed.total_estimated_tokens
+    finally:
+        unkeyed_session.close()
+        unkeyed_engine.dispose()
+        keyed_session.close()
+        keyed_engine.dispose()

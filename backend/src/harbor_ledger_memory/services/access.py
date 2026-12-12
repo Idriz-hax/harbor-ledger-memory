@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections.abc import Sequence
 from pathlib import PurePosixPath
+from typing import Any
 
 from sqlalchemy import and_, false, func, not_, or_, true
 from sqlalchemy.orm.attributes import InstrumentedAttribute
@@ -55,6 +56,24 @@ class AccessPolicy:
     @property
     def agent_private_root(self) -> PurePosixPath:
         return self._agent_private_root
+
+    def graph_cache_key(self) -> tuple[Any, ...]:
+        """Hashable identity of this policy, for graph-cache keying.
+
+        The graph a query can activate is a function of the catalog and
+        the read policy alone; two policies with identical rules, admin
+        flag and agent-private settings see identical graphs and share
+        one cache entry.  Every field that can change ``can_read``
+        verdicts is part of the key — a rule edit or principal switch
+        misses the old entry instead of serving a stale graph.
+        """
+        return (
+            self._admin,
+            self._agent_principal,
+            self._agent_private_enabled,
+            str(self._agent_private_root),
+            tuple((str(rule.path), rule.access.value) for rule in self._rules),
+        )
 
     def access_for(self, path: str | PurePosixPath) -> FolderAccess:
         """Return the deepest matching rule, defaulting to read-only."""

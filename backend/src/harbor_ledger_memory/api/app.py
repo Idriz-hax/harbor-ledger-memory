@@ -2379,6 +2379,7 @@ def create_app(
                 path_filter=lambda path: (
                     boundary.is_admitted(path) and auth.policy.can_read(path)
                 ),
+                graph_cache_key=auth.policy.graph_cache_key(),
                 activity_service=activity_service,
                 live_traversal=live_traversal,
             )

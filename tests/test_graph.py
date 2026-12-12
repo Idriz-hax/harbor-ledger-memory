@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from sqlalchemy.orm import Session
+
 from harbor_ledger_memory.catalog.database import CatalogSession, create_database
 from harbor_ledger_memory.config import Settings
 from harbor_ledger_memory.graph.builder import GraphBuilder
@@ -88,6 +90,86 @@ def test_graph_service_returns_deterministic_neighbours(tmp_path: Path) -> None:
         neighbours = GraphService(session).neighbours("AI/INDEX.md")
         assert neighbours[0].path == "AI/child.md"
         assert neighbours[0].edge_type == "contains"
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def _scan_vault(tmp_path: Path, session: Session) -> ScanService:
+    ai = tmp_path / "AI"
+    (ai / "Knowledge").mkdir(parents=True, exist_ok=True)
+    (ai / "INDEX.md").write_text("# Root\n[[AI/Knowledge/one]]\n", encoding="utf-8")
+    (ai / "Knowledge" / "one.md").write_text(
+        "---\ntype: knowledge\nstatus: active\n---\n# One\n", encoding="utf-8"
+    )
+    service = ScanService(VaultBoundary(Settings(vault_path=tmp_path)), session)
+    service.full_scan()
+    return service
+
+
+def test_graph_cache_reuses_graph_for_identical_catalog(tmp_path: Path) -> None:
+    engine = create_database(f"sqlite:///{tmp_path / 'catalog.db'}")
+    session = CatalogSession(bind=engine)
+    try:
+        _scan_vault(tmp_path, session)
+        first = GraphBuilder(session, cache_key=("policy", "a")).build()
+        second = GraphBuilder(session, cache_key=("policy", "a")).build()
+        assert second is first
+        assert set(second.edges(keys=True))
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_graph_cache_invalidates_after_catalog_change(tmp_path: Path) -> None:
+    engine = create_database(f"sqlite:///{tmp_path / 'catalog.db'}")
+    session = CatalogSession(bind=engine)
+    try:
+        service = _scan_vault(tmp_path, session)
+        before = GraphBuilder(session, cache_key=("policy", "a")).build()
+        note = tmp_path / "AI" / "Knowledge" / "two.md"
+        note.write_text("---\ntype: knowledge\n---\n# Two\n", encoding="utf-8")
+        service.full_scan()
+        after = GraphBuilder(session, cache_key=("policy", "a")).build()
+        assert after is not before
+        assert "AI/Knowledge/two.md" in after.nodes
+        assert "AI/Knowledge/two.md" not in before.nodes
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_graph_cache_separates_distinct_cache_keys(tmp_path: Path) -> None:
+    engine = create_database(f"sqlite:///{tmp_path / 'catalog.db'}")
+    session = CatalogSession(bind=engine)
+    try:
+        _scan_vault(tmp_path, session)
+        public = GraphBuilder(
+            session, path_filter=lambda path: not path.startswith("AgentPrivate/"),
+            cache_key=("policy", "public"),
+        ).build()
+        restricted = GraphBuilder(
+            session, path_filter=lambda _: True, cache_key=("policy", "full"),
+        ).build()
+        assert restricted is not public
+        # Each graph reflects the filter it was built with.
+        assert GraphBuilder(
+            session, cache_key=("policy", "public")
+        ).build() is public
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_graph_cache_unkeyed_builds_stay_uncached(tmp_path: Path) -> None:
+    engine = create_database(f"sqlite:///{tmp_path / 'catalog.db'}")
+    session = CatalogSession(bind=engine)
+    try:
+        _scan_vault(tmp_path, session)
+        first = GraphBuilder(session).build()
+        second = GraphBuilder(session).build()
+        assert second is not first
+        assert set(second.edges(keys=True)) == set(first.edges(keys=True))
     finally:
         session.close()
         engine.dispose()

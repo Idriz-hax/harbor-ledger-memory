@@ -277,6 +277,7 @@ def build_mcp_server(
                 memory_settings=settings.memory,
                 vault_path=settings.vault_path,
                 path_filter=readable_admitted,
+                graph_cache_key=policy.graph_cache_key(),
                 activity_service=activity_service,
                 live_traversal=live_traversal,
             )

@@ -229,3 +229,30 @@ def test_agent_private_root_can_be_nested_under_index_root() -> None:
     )
     assert policy.can_read("AI/AgentPrivate/alpha/note.md")
     assert not policy.can_read("AI/AgentPrivate/beta/note.md")
+
+
+def test_graph_cache_key_shares_identical_policies() -> None:
+    rules = (FolderRule(path=PurePosixPath("."), access=FolderAccess.AUTO_WRITE),)
+    base = _policy(*rules)
+    twin = _policy(*rules)
+    assert base.graph_cache_key() == twin.graph_cache_key()
+
+
+def test_graph_cache_key_separates_every_can_read_input() -> None:
+    rules = (FolderRule(path=PurePosixPath("."), access=FolderAccess.AUTO_WRITE),)
+    base = _policy(*rules)
+    narrower = _policy(
+        FolderRule(path=PurePosixPath("."), access=FolderAccess.READ),
+    )
+    admin = _policy(*rules, admin=True)
+    other_principal = AccessPolicy(
+        rules, agent_principal="someone-else", agent_private_enabled=True
+    )
+    private_root = AccessPolicy(
+        rules,
+        agent_private_enabled=True,
+        agent_private_root=PurePosixPath("AI/AgentPrivate"),
+    )
+    key = base.graph_cache_key()
+    for other in (narrower, admin, other_principal, private_root):
+        assert other.graph_cache_key() != key

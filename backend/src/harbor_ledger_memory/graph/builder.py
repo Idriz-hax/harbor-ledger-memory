@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Hashable, Iterable
 from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import Any, cast
 
 import networkx as nx
 from sqlalchemy import select
+from sqlalchemy import text as sa_text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -17,6 +18,17 @@ from harbor_ledger_memory.catalog.database import CatalogSession
 from harbor_ledger_memory.catalog.models import Link, Note
 from harbor_ledger_memory.services.scan import resolve_target
 from harbor_ledger_memory.vault.links import parse_wikilinks
+
+# Fingerprint-cached graphs, keyed by (database URL, caller cache key,
+# catalog fingerprint).  A query rebuilds the identical graph on every
+# call — ~3k nodes, contains/parent edge resolution — which dominated
+# warm query latency.  The fingerprint (notes COUNT/MAX(updated)/
+# MAX(scan_timestamp) plus links COUNT/MAX(id)) invalidates on any scan
+# or edit; the caller cache key separates graphs built under different
+# read policies.  Same trust model as the note-tag cache: the cached
+# graph is only as fresh as the fingerprint, and scans bump it.
+_GRAPH_CACHE: dict[tuple[Any, ...], nx.MultiDiGraph[str]] = {}
+_GRAPH_CACHE_MAX = 8
 
 
 class NodeType(StrEnum):
@@ -77,13 +89,52 @@ class GraphBuilder:
         session: Session | Engine,
         *,
         path_filter: Callable[[str], bool] | None = None,
+        cache_key: Hashable | None = None,
     ) -> None:
         self._session = (
             CatalogSession(bind=session) if isinstance(session, Engine) else session
         )
         self._path_filter = path_filter
+        self._cache_key = cache_key
 
     def build(self) -> nx.MultiDiGraph[str]:
+        """Build the graph, reusing the fingerprint cache when keyed.
+
+        Pass ``cache_key`` only when the same key always implies the same
+        ``path_filter`` semantics (e.g. a canonicalised access policy):
+        the filter is baked into the graph at build time, so two different
+        filters sharing one key would serve each other's graphs.
+        """
+        if self._cache_key is None:
+            return self._build()
+        fingerprint = self._session.execute(
+            sa_text(
+                "SELECT (SELECT COUNT(*) FROM notes),"
+                " (SELECT COALESCE(MAX(updated), '') FROM notes),"
+                " (SELECT COALESCE(MAX(scan_timestamp), '') FROM notes),"
+                " (SELECT COUNT(*) FROM links),"
+                " (SELECT COALESCE(MAX(id), 0) FROM links)"
+            )
+        ).one()
+        cache_key = (
+            str(self._session.get_bind().engine.url),
+            self._cache_key,
+            int(fingerprint[0]),
+            str(fingerprint[1]),
+            str(fingerprint[2]),
+            int(fingerprint[3]),
+            int(fingerprint[4]),
+        )
+        cached = _GRAPH_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        graph = self._build()
+        _GRAPH_CACHE[cache_key] = graph
+        while len(_GRAPH_CACHE) > _GRAPH_CACHE_MAX:
+            _GRAPH_CACHE.pop(next(iter(_GRAPH_CACHE)))
+        return graph
+
+    def _build(self) -> nx.MultiDiGraph[str]:
         # Column-limited load: the graph needs path/title/type/status/summary/
         # frontmatter only — never the content blob.  Links are batch-loaded
         # in one query (grouped by source path) instead of lazily per note;
