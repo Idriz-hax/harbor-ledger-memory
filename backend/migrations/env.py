@@ -13,7 +13,13 @@ from harbor_ledger_memory.catalog.models import Base
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # disable_existing_loggers defaults to True in fileConfig, which
+    # silences every logger that existed before this call — including
+    # the harbor_ledger_memory package logger whose stdout handler
+    # create_app installs for journald visibility. The ini only
+    # configures alembic's own loggers; it must not disable the
+    # application's.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

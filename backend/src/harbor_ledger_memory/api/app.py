@@ -68,6 +68,7 @@ from harbor_ledger_memory.catalog.models import (
     QueryTrace,
 )
 from harbor_ledger_memory.config import (
+    FolderAccess,
     FolderRule,
     Settings,
     ThemeSettings,
@@ -829,6 +830,10 @@ def create_app(
             logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
         )
         app_logger.addHandler(stream_handler)
+    # Alembic's fileConfig (run by the startup migration) installs a root
+    # console handler; without cutting propagation every record would be
+    # emitted twice — once here, once by alembic's handler.
+    app_logger.propagate = False
     app_logger.setLevel(logging.INFO)
 
     activity_service = ActivityService(
@@ -1015,9 +1020,28 @@ def create_app(
                                         activity_service=activity_service,
                                         live_traversal=live_traversal,
                                     )
+                                    # The scheduled pass has no caller
+                                    # token: without an explicit policy
+                                    # every write falls back to the
+                                    # boundary's folder rules, which
+                                    # default to read-only when no rule
+                                    # matches, so consolidation would
+                                    # silently deny everything. A system
+                                    # policy with vault-wide auto-write
+                                    # matches the propose-and-apply
+                                    # behaviour agents get from their
+                                    # own folder rules.
+                                    system_policy = AccessPolicy(
+                                        [
+                                            FolderRule(
+                                                path=PurePosixPath("."),
+                                                access=FolderAccess.AUTO_WRITE,
+                                            )
+                                        ]
+                                    )
                                     report = ConsolidationService(
                                         boundary, session, mutations
-                                    ).run()
+                                    ).run(policy=system_policy)
                                     logger.info(
                                         "Scheduled consolidation complete: "
                                         "duplicates=%d supersessions=%d "

@@ -9,14 +9,21 @@ validation.
 
 from __future__ import annotations
 
+import asyncio
+import os
+import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from conftest import authed_client
+from harbor_ledger_memory.api import app as app_module
 from harbor_ledger_memory.api.app import create_app
 from harbor_ledger_memory.config import ApiSettings, Settings
+from test_api import FakeWatcher
 
 BASE_BODY = (
     "The printer temperature baseline for PETG prints is two hundred thirty "
@@ -198,3 +205,69 @@ def test_surface_endpoint_requires_authentication(tmp_path: Path) -> None:
     response = client.post("/api/v1/surface", json={"trigger": "changes"})
 
     assert response.status_code == 401
+
+
+def _duplicate_merge_proposal(database_url: str) -> dict[str, Any] | None:
+    """Return the newest duplicate-merge proposal in the catalog, if any."""
+    path = database_url.removeprefix("sqlite:///")
+    if not os.path.exists(path):
+        return None
+    db = sqlite3.connect(path)
+    try:
+        db.row_factory = sqlite3.Row
+        row = db.execute(
+            "SELECT id, path, status, operation FROM memory_write_proposals "
+            "WHERE json_extract(proposal_data_json, '$.kind') = 'duplicate-merge' "
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return dict(row) if row is not None else None
+    finally:
+        db.close()
+
+
+def test_scheduled_consolidation_proposes_with_empty_folder_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The nightly pass has no caller token.
+
+    With empty folder rules the boundary defaults every write to
+    read-only, so the scheduled pass must carry its own system policy or
+    consolidation silently denies everything and proposes nothing — the
+    failure mode that kept the nightly pass empty for weeks.
+    """
+    _duplicate_vault(tmp_path)
+    settings = make_settings(
+        vault_path=tmp_path,
+        database_url=f"sqlite:///{tmp_path / 'catalog.db'}",
+        folder_rules=(),
+    )
+
+    def _immediate(*_: object) -> int:
+        return 0
+
+    monkeypatch.setattr(app_module, "_seconds_until_consistency_scan", _immediate)
+    monkeypatch.setattr(app_module, "VaultWatchService", FakeWatcher)
+    original_sleep = asyncio.sleep
+    sleep_calls = 0
+
+    async def sleep_once_then_wait(delay: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls == 1:
+            await original_sleep(0)
+        else:
+            await original_sleep(3600)
+
+    monkeypatch.setattr(app_module.asyncio, "sleep", sleep_once_then_wait)
+
+    with TestClient(create_app(settings)):
+        deadline = time.monotonic() + 30
+        proposal: dict[str, Any] | None = None
+        while time.monotonic() < deadline:
+            proposal = _duplicate_merge_proposal(settings.database_url)
+            if proposal is not None:
+                break
+            time.sleep(0.5)
+
+    assert proposal is not None, "scheduled consolidation never proposed"
+    assert proposal["status"] == "applied"
