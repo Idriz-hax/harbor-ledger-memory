@@ -52,6 +52,13 @@ _EMBEDDING_MATRIX_CACHE: dict[
     tuple[str, str, int, str], tuple[tuple[str, ...], Any, Any]
 ] = {}
 _EMBEDDING_MATRIX_CACHE_MAX = 8
+# Note-tag cache: key is (database url, COUNT(*), MAX(updated),
+# MAX(scan_timestamp)) of the notes table — inserts, deletes, re-scans and
+# frontmatter edits all change the fingerprint. Maps note path to its
+# lowercased tag set for tagged notes only. Same trust model as the
+# embedding-matrix cache above.
+_NOTE_TAGS_CACHE: dict[tuple[str, int, str, str], dict[str, frozenset[str]]] = {}
+_NOTE_TAGS_CACHE_MAX = 8
 
 
 def _normalize_fts_scores(scores: list[float]) -> dict[int, float]:
@@ -70,10 +77,10 @@ def _tokens_for_string(value: str) -> set[str]:
     return {t.lower() for t in tokens}
 
 
-def _note_tags(note: Note) -> list[str]:
-    """Extract tag list from frontmatter JSON."""
+def _tags_from_frontmatter(frontmatter_json: str) -> list[str]:
+    """Extract the lowercased tag list from a note's frontmatter JSON."""
     try:
-        fm = json.loads(note.frontmatter_json or "{}")
+        fm = json.loads(frontmatter_json or "{}")
         tags = fm.get("tags", [])
         if isinstance(tags, list):
             tag_items = cast(list[object], tags)
@@ -183,6 +190,42 @@ class HybridRetrievalService:
         if len(self._admission_cache) < _ADMISSION_CACHE_MAX:
             self._admission_cache[path] = admitted
         return admitted
+
+    def _tag_map(self) -> dict[str, frozenset[str]]:
+        """Path -> lowercased tags for every tagged note, fingerprint-cached.
+
+        The tag-match phase of seed retrieval otherwise loads and parses
+        the whole catalog (one ``Note`` construction plus a JSON parse per
+        note) on every query. The fingerprint (COUNT, MAX(updated),
+        MAX(scan_timestamp)) invalidates the cache on any scan or edit —
+        same trust model as the embedding-matrix cache.
+        """
+        fingerprint_row = self._session.execute(
+            sa_text(
+                "SELECT COUNT(*), COALESCE(MAX(updated), ''), "
+                "COALESCE(MAX(scan_timestamp), '') FROM notes"
+            )
+        ).one()
+        cache_key = (
+            str(self._session.get_bind().engine.url),
+            int(fingerprint_row[0]),
+            str(fingerprint_row[1]),
+            str(fingerprint_row[2]),
+        )
+        cached = _NOTE_TAGS_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        tag_map: dict[str, frozenset[str]] = {}
+        for path, frontmatter_json in self._session.execute(
+            select(Note.path, Note.frontmatter_json)
+        ):
+            tags = _tags_from_frontmatter(str(frontmatter_json))
+            if tags:
+                tag_map[str(path)] = frozenset(tags)
+        _NOTE_TAGS_CACHE[cache_key] = tag_map
+        while len(_NOTE_TAGS_CACHE) > _NOTE_TAGS_CACHE_MAX:
+            _NOTE_TAGS_CACHE.pop(next(iter(_NOTE_TAGS_CACHE)))
+        return tag_map
 
     def _semantic_similarities(
         self, emb_model: str, query_text: str
@@ -324,19 +367,18 @@ class HybridRetrievalService:
             norm_fts_map[path] = norm_fts.get(idx, 0.0)
 
         # --- Phase 2: Collect tag-match candidates outside FTS results ---
-        # We need to find notes whose tags match query tokens but that weren't
-        # returned by FTS. Load all notes for tag scanning (bounded by catalog size).
-        all_notes_stmt = select(Note.path, Note.frontmatter_json)
-        all_notes = list(self._session.execute(all_notes_stmt))
+        # Notes whose tags match query tokens but that FTS missed. The
+        # path -> tag map is fingerprint-cached (same pattern as the
+        # embedding matrix), so the whole-catalog scan happens once per
+        # catalog change instead of once per query.
+        tag_map = self._tag_map()
         tag_match_paths: set[str] = set()
-        for row in all_notes:
-            path = str(row[0])
+        for path, tags in tag_map.items():
             if not self._admitted(path):
                 continue
             if path in fts_paths:
                 continue
-            tags = _note_tags(Note(path=path, frontmatter_json=str(row[1])))
-            if token_set & {t.lower() for t in tags}:
+            if token_set & tags:
                 tag_match_paths.add(path)
 
         active_project_paths: set[str] = set()
@@ -506,9 +548,9 @@ class HybridRetrievalService:
                 score += _TITLE_TOKEN_WEIGHT * _best_salience(matched_title, salience)
                 reasons.append("Title match")
 
-            # Tag match
-            tags = _note_tags(note)
-            matching_tags = token_set & set(tags)
+            # Tag match (the tag map is fingerprint-cached; untagged notes
+            # are absent from it, which is the same empty-tag verdict)
+            matching_tags = token_set & tag_map.get(path, frozenset())
             if matching_tags:
                 score += _TAG_WEIGHT * _best_salience(matching_tags, salience)
                 for tag in sorted(matching_tags):
