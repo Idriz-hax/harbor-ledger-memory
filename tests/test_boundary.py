@@ -130,3 +130,41 @@ def test_boundary_narrows_root_and_excludes_denied_subtree(tmp_path: Path) -> No
     assert not boundary.is_readable("Notes/Private/secret.md")
     with pytest.raises(VaultPathError):
         boundary.resolve_vault_path(PurePosixPath("Other.md"))
+
+
+def test_readable_verdict_cache_skips_revalidation(
+    boundary: VaultBoundary, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (boundary.ai_root / "memo.md").write_text("inside", encoding="utf-8")
+    assert boundary.is_readable("AI/memo.md")
+
+    # A second boundary on the same vault root serves the memoised verdict
+    # without re-traversing: any access_for call would be a cache miss.
+    twin = VaultBoundary(Settings(vault_path=tmp_path, index_root=PurePosixPath("AI")))
+
+    def explode(relative: object) -> object:
+        raise AssertionError("a cached verdict must not re-traverse the boundary")
+
+    monkeypatch.setattr(twin, "access_for", explode)
+    assert twin.is_readable("AI/memo.md")
+
+
+def test_readable_verdict_cache_isolated_per_vault_root(
+    boundary: VaultBoundary, tmp_path: Path
+) -> None:
+    assert boundary.is_readable("AI/open.md")
+
+    # A different vault root sharing the relative path must compute its own
+    # verdict from its own rules -- never inherit the first root's True.
+    second = tmp_path / "second"
+    (second / "AI").mkdir(parents=True)
+    twin = VaultBoundary(
+        Settings(
+            vault_path=second,
+            index_root=PurePosixPath("AI"),
+            folder_rules=(
+                FolderRule(path=PurePosixPath("AI"), access=FolderAccess.NONE),
+            ),
+        )
+    )
+    assert not twin.is_readable("AI/open.md")

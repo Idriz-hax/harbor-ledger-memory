@@ -18,6 +18,15 @@ from harbor_ledger_memory.config import FolderAccess, Settings
 if TYPE_CHECKING:
     from collections.abc import Callable as _Callable
 
+# Process-wide memoisation of ``VaultBoundary.is_readable`` verdicts, keyed
+# by (resolved index root, vault-relative path).  The read filter asks the
+# boundary about every catalog path on every query; the verdict depends only
+# on the frozen folder rules and the vault topology, so repeating the FD
+# traversal per request is pure overhead.  Bounded, no eviction: once full,
+# new paths bypass the cache.
+_READABLE_VERDICTS: dict[tuple[str, str], bool] = {}
+_READABLE_VERDICT_CACHE_MAX = 50000
+
 
 class VaultPathError(ValueError):
     """Raised when a path cannot be admitted to the configured index root."""
@@ -224,11 +233,27 @@ class VaultBoundary:
         return max(matching, key=lambda rule: len(rule.path.parts)).access
 
     def is_readable(self, relative: PurePosixPath | str) -> bool:
-        """Return whether a vault-relative identity is admitted for reading."""
+        """Return whether a vault-relative identity is admitted for reading.
+
+        The verdict is a pure function of the folder rules and the vault
+        topology, and the read filter re-asks it for every catalog path on
+        every query, so verdicts are memoised process-wide, keyed by the
+        resolved index root (test vaults therefore never share entries).
+        Topology surgery without a restart -- the same trust model the
+        graph and tag caches already carry.  The cache is bounded; once
+        full, new paths bypass it (no eviction).
+        """
+        cache_key = (str(self._index_root), str(relative))
+        cached = _READABLE_VERDICTS.get(cache_key)
+        if cached is not None:
+            return cached
         try:
-            return self.access_for(relative).is_readable
+            verdict = self.access_for(relative).is_readable
         except VaultPathError:
-            return False
+            verdict = False
+        if len(_READABLE_VERDICTS) < _READABLE_VERDICT_CACHE_MAX:
+            _READABLE_VERDICTS[cache_key] = verdict
+        return verdict
 
     def is_admitted(self, relative: PurePosixPath | str) -> bool:
         """Alias used by catalog/query adapters when filtering stale rows."""
