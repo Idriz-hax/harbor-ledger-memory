@@ -17,6 +17,7 @@ See [GitHub Releases](https://github.com/Idriz-hax/harbor-ledger-memory/releases
 - [Server configuration](#server-configuration)
   - [API tokens](#api-tokens)
   - [MCP clients](#mcp-clients)
+  - [Running as a service](#running-as-a-service)
 - [Development from a checkout](#development-from-a-checkout)
 - [CLI and API reference](#cli-and-api-reference)
 - [Limitations and troubleshooting](#limitations-and-troubleshooting)
@@ -506,6 +507,14 @@ If MCP appears disabled to a client, check `GET /health`: the
 `mcp.active_tokens` count is the number of non-revoked bearer tokens. A count of
 `0` means every token has been revoked, so every `/mcp` request returns `401`
 until a token is recreated with `hlm token create`.
+
+### Running as a service
+
+For a long-lived deployment, `deploy/` holds the reference `config.toml` and
+systemd user unit, together with the two performance-critical knobs — the
+embedding model and `OMP_NUM_THREADS` — that a default host silently loses
+(warm query ~76 ms on the reference config vs ~461 ms on defaults). See
+[`deploy/README.md`](deploy/README.md).
 
 ## Development from a checkout
 

@@ -1,0 +1,58 @@
+# Harbor Ledger Memory — reference host configuration.
+#
+# This is the shape of the config that runs on the production host. Copy it to
+# ~/.config/harbor-ledger-memory/config.toml and adjust the marked paths. It is
+# committed so the performance-critical choices (embedding model, thread count)
+# are reproducible: a fresh host that starts from the application defaults
+# silently regresses warm-query latency from ~76 ms to ~461 ms because it picks
+# a larger embedding model and leaves OMP_NUM_THREADS unset.
+#
+# `hlm config set <key> <value>` writes this file; process environment variables
+# (HLM_*) override it. See the README "Server configuration" section.
+
+# --- Paths (host-specific: adjust to your vault) -----------------------------
+# Absolute path to the Markdown vault to index. Keep this local; it is a
+# personal or shared path and should not be committed verbatim.
+vault_path = "/path/to/your/vault"
+
+# Optional vault scope; "." indexes the whole vault.
+index_root = "."
+
+# --- Retrieval (performance-critical) ----------------------------------------
+# The embedding model is the single biggest latency lever. all-MiniLM-L6-v2 was
+# chosen on 2026-12-12 after a head-to-head against the prior model: it beats
+# that model on all five eval metrics AND is faster (warm median 128 ms -> 76 ms
+# with OMP_NUM_THREADS=2). Embeddings are keyed per model, so switching is
+# reversible; a model change re-embeds the vault on next scan.
+embedding_model = "sentence-transformers/all-MiniLM-L6-v2"
+
+# Folder rules: JSON-style array of {path, access}. Empty means reads are allowed
+# by default and writes are policy-controlled (proposal/approval). The production
+# host runs with no rules and grants the scheduled consolidation pass an explicit
+# vault-wide auto-write system policy in code, so an empty list here is correct.
+folder_rules = []
+
+# Agent-private memory (per-token private namespace).
+agent_private_enabled = true
+
+[memory]
+# "local" = sentence-transformers on this host (no network at query time).
+embedding_backend = "local"
+
+[maintenance]
+# OpenAI-compatible endpoint used by the maintenance queue (claims, summaries).
+# Host-specific: point at your local LLM server.
+llm_base_url = "http://192.168.1.21:30068/v1"
+llm_model = "qwen-27b"
+max_notes_per_run = 25
+
+[frontend]
+enabled = true
+# "loopback" binds 127.0.0.1 only. Use "lan" + [network] for LAN access.
+mode = "loopback"
+
+[api]
+enabled = true
+
+[mcp]
+enabled = true
