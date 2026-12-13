@@ -269,6 +269,94 @@ def test_rejected_unchanged_source_is_not_reproposed(tmp_path: Path) -> None:
     assert proposals[0].status == "rejected"
 
 
+def test_rejected_duplicate_pair_stays_blocked_after_source_drift(
+    tmp_path: Path,
+) -> None:
+    """Regression (2026-12-13): the consolidation oscillation.
+
+    Phone sync resurrects stubs nightly: the source note of a rejected
+    merge comes back with different bytes, so ``expected_source_hash``
+    no longer matches and the unchanged-source guard re-opens the same
+    proposal every night.  A rejected ``(path, duplicate_of)`` pair
+    must stay blocked regardless of hash drift — in either direction,
+    because the resurrected note's newer ``updated`` stamp can flip
+    which note the keeper rule picks.
+    """
+    _vault(tmp_path)
+    harness = _Harness(tmp_path)
+
+    harness.service.run()
+    proposal = harness.proposals("AI/print-baseline-copy.md")[0]
+    harness.mutations.reject(proposal.id)
+    assert proposal.status == "rejected"
+
+    # Simulate the resurrection: the source note returns with different
+    # bytes and a newer ``updated`` stamp (quoted so the scanner keeps
+    # it a string, which is what the keeper rule compares).
+    (tmp_path / "AI" / "print-baseline-copy.md").write_text(
+        _note_file(
+            [
+                "type: note",
+                "status: active",
+                "tags: [printers]",
+                "updated: '2026-12-13T00:00:00+00:00'",
+            ],
+            EDITED_BODY + " The restored copy carries a newer updated stamp.",
+        ),
+        encoding="utf-8",
+    )
+    ScanService(harness.boundary, harness.session).full_scan()
+
+    second = harness.service.run()
+
+    # The pair is still detected and still skipped — no new proposal,
+    # in either direction; the rejection stands.
+    assert second.duplicates == 0
+    assert second.proposals == 0
+    assert second.skipped >= 1
+    all_proposals = harness.proposals()
+    assert len(all_proposals) == 1
+    assert all_proposals[0].status == "rejected"
+
+
+def test_rejected_pair_block_does_not_swallow_unrelated_pairs(
+    tmp_path: Path,
+) -> None:
+    """The block is per-pair, not per-folder or per-path.
+
+    After a rejection, a *different* duplicate pair in the same folder
+    still proposes; only the rejected ``(path, duplicate_of)`` pair is
+    held.
+    """
+    _vault(tmp_path)
+    harness = _Harness(tmp_path)
+
+    harness.service.run()
+    harness.mutations.reject(harness.proposals("AI/print-baseline-copy.md")[0].id)
+
+    (tmp_path / "AI" / "resin-curing-copy.md").write_text(
+        _note_file(["type: note", "status: active", "tags: [resin]"], OTHER_BODY),
+        encoding="utf-8",
+    )
+    ScanService(harness.boundary, harness.session).full_scan()
+
+    report = harness.service.run()
+
+    assert report.duplicates == 1
+    dupes = [
+        p
+        for p in harness.proposals()
+        if (p.proposal_data or {}).get("kind") == "duplicate-merge"
+    ]
+    assert len(dupes) == 2
+    new = [p for p in dupes if p.path == "AI/resin-curing-copy.md"]
+    assert len(new) == 1
+    assert (new[0].proposal_data or {})["duplicate_of"] == "AI/resin-curing.md"
+    assert new[0].status == "pending"
+    rejected = [p for p in dupes if p.status == "rejected"]
+    assert len(rejected) == 1
+
+
 def test_note_paired_once_is_not_paired_again_in_the_same_pass(
     tmp_path: Path,
 ) -> None:

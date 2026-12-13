@@ -168,11 +168,19 @@ class ConsolidationService:
         return rows
 
     def _guard_state(self) -> dict[str, set[str]]:
-        """Classify catalog paths already touched by consolidation."""
+        """Classify catalog paths already touched by consolidation.
+
+        ``rejected_pairs`` holds order-independent keys (see
+        ``_pair_key``) for duplicate-merge pairs a human rejected;
+        those stay blocked regardless of content-hash drift.  Phone
+        sync resurrects stubs nightly, breaking byte-identity with
+        ``expected_source_hash`` and re-opening the same merge.
+        """
         state: dict[str, set[str]] = {
             "extra": set(),
             "pending": set(),
             "unchanged": set(),
+            "rejected_pairs": set(),
         }
         notes = self._session.scalars(select(Note)).all()
         for note in notes:
@@ -192,8 +200,10 @@ class ConsolidationService:
         for proposal in proposals:
             data = proposal.proposal_data
             kind: object = None
+            duplicate_of: object = None
             if isinstance(data, dict):
                 kind = data.get("kind")
+                duplicate_of = data.get("duplicate_of")
             if kind not in _CONSOLIDATION_KINDS:
                 continue
             if proposal.status in _NON_TERMINAL_STATUSES:
@@ -204,6 +214,16 @@ class ConsolidationService:
                     and proposal.expected_source_hash == hashes.get(proposal.path)
                 ):
                     state["unchanged"].add(proposal.path)
+            if (
+                proposal.status == "rejected"
+                and kind == "duplicate-merge"
+                and isinstance(duplicate_of, str)
+            ):
+                # Hash-independent: the rejection is a human decision
+                # about this pair of notes, not about a content state.
+                state["rejected_pairs"].add(
+                    _pair_key(proposal.path, duplicate_of)
+                )
         return state
 
     def _detect_duplicates(
@@ -211,6 +231,7 @@ class ConsolidationService:
     ) -> None:
         state = self._guard_state()
         blocked = state["extra"] | state["pending"] | state["unchanged"]
+        rejected_pairs = state["rejected_pairs"]
         by_folder: dict[str, list[_Row]] = {}
         for row in rows:
             by_folder.setdefault(row.folder, []).append(row)
@@ -236,7 +257,11 @@ class ConsolidationService:
                     used.add(first.path)
                     used.add(second.path)
                     keeper, loser = self._keeper(first, second)
-                    if keeper.path in blocked or loser.path in blocked:
+                    if (
+                        keeper.path in blocked
+                        or loser.path in blocked
+                        or _pair_key(loser.path, keeper.path) in rejected_pairs
+                    ):
                         self._report.skipped += 1
                         continue
                     self._propose(
@@ -432,6 +457,20 @@ def _first_content_line(content: str) -> str:
         if stripped:
             return stripped
     return ""
+
+
+_REJECTED_PAIR_SEP = "\x1f"
+
+
+def _pair_key(first: str, second: str) -> str:
+    """Order-independent key for a duplicate-merge pair.
+
+    The rejected-pair guard matches on the pair, not the direction:
+    the keeper rule can flip which note is the loser once a
+    resurrected note carries a newer ``updated`` stamp, and the human
+    rejection was about the two notes, not the merge direction.
+    """
+    return _REJECTED_PAIR_SEP.join(sorted((first, second)))
 
 
 def _titles_compatible(first_title: str, second_title: str) -> bool:
