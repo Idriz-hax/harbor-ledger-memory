@@ -53,7 +53,7 @@ def test_real_memory_manager_loads_and_runs_hlm_provider(monkeypatch, tmp_path):
             return {"proposals": [{"id": "host-proposal", "status": "pending"}]}
 
     monkeypatch.setattr(
-        provider_module(provider), "HLMClient", lambda *_args: FakeClient()
+        provider_module(provider), "HLMClient", lambda *_args, **_kwargs: FakeClient()
     )
     manager = memory_manager_module.MemoryManager()
     manager.add_provider(provider)
@@ -123,7 +123,7 @@ def test_real_manager_omits_context_when_prefetch_fails(monkeypatch, tmp_path):
         def query(self, _query):
             raise RuntimeError("offline")
 
-    monkeypatch.setattr(module, "HLMClient", lambda *_args: FailedClient())
+    monkeypatch.setattr(module, "HLMClient", lambda *_args, **_kwargs: FailedClient())
     manager = memory_manager_module.MemoryManager()
     manager.add_provider(provider)
     manager.initialize_all("host-session", hermes_home=str(home))

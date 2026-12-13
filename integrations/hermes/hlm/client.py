@@ -27,7 +27,7 @@ class HLMClient:
     MAX_REQUEST_BYTES = 512 * 1024
     MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
-    def __init__(self, base_url: str, token: str, timeout: float = 10) -> None:
+    def __init__(self, base_url: str, token: str, timeout: float = 30) -> None:
         parsed = urlsplit(base_url.strip())
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise ValueError("HLM_BASE_URL must be an http(s) base URL")

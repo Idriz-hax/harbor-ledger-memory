@@ -38,7 +38,7 @@ def test_provider_profile_lifecycle_and_tools(monkeypatch, tmp_path):
 
             return invoke
 
-    monkeypatch.setattr("hlm.HLMClient", lambda *args: Client())
+    monkeypatch.setattr("hlm.HLMClient", lambda *args, **kwargs: Client())
     assert isinstance(provider, host_base)
     assert provider.name == "hlm"
     assert provider.is_available() is True
@@ -117,7 +117,7 @@ def test_profiles_use_profile_scoped_credentials_and_config(monkeypatch, tmp_pat
     clients = []
 
     class CapturingClient:
-        def __init__(self, base_url, token):
+        def __init__(self, base_url, token, timeout=30):
             clients.append((base_url, token))
 
     monkeypatch.setattr("hlm.HLMClient", CapturingClient)
@@ -265,3 +265,95 @@ def test_proposal_tool_returns_pending_status_without_approval_tools():
         pending["review_instructions"]
         == "Open HLM and select Approvals in the navigation."
     )
+
+
+def test_timeout_seconds_from_config_is_forwarded_to_client(monkeypatch, tmp_path):
+    _install_host(monkeypatch)
+    from hlm import HLMProvider
+
+    seen: dict[str, object] = {}
+
+    class CapturingClient:
+        def __init__(self, base_url, token, timeout=30):
+            seen["timeout"] = timeout
+
+    monkeypatch.setattr(
+        "hlm.build_profile_secret_scope", lambda path: {"HLM_TOKEN": "token"}
+    )
+    monkeypatch.setattr("hlm.HLMClient", CapturingClient)
+    home = tmp_path / "profile"
+    (home / "plugins" / "hlm").mkdir(parents=True)
+    (home / "plugins" / "hlm" / "config.json").write_text(
+        json.dumps({"base_url": "http://localhost:8765", "timeout_seconds": 5}),
+        encoding="utf-8",
+    )
+
+    HLMProvider().initialize("session", hermes_home=str(home))
+    assert seen["timeout"] == 5.0
+
+
+def test_timeout_defaults_to_30_when_unset(monkeypatch, tmp_path):
+    _install_host(monkeypatch)
+    from hlm import HLMProvider
+
+    seen: dict[str, object] = {}
+
+    class CapturingClient:
+        def __init__(self, base_url, token, timeout=30):
+            seen["timeout"] = timeout
+
+    monkeypatch.setattr(
+        "hlm.build_profile_secret_scope", lambda path: {"HLM_TOKEN": "token"}
+    )
+    monkeypatch.setattr("hlm.HLMClient", CapturingClient)
+    home = tmp_path / "profile"
+    (home / "plugins" / "hlm").mkdir(parents=True)
+
+    HLMProvider().initialize("session", hermes_home=str(home))
+    assert seen["timeout"] == 30.0
+
+
+def test_prefetch_truncates_at_char_budget_and_notes_it():
+    from hlm import HLMProvider
+
+    provider = HLMProvider()
+
+    class Client:
+        def query(self, _query):
+            return {
+                "selected_memories": [
+                    {"title": "A", "excerpt": "x" * 30, "path": "a.md"},
+                    {"title": "B", "excerpt": "y" * 30, "path": "b.md"},
+                ]
+            }
+
+    provider._client = cast(HLMClient, Client())
+    provider._config = {"prefetch_char_budget": 60}
+    text = provider.prefetch("q")
+    # One 48-char block fits the 60-char budget; the second does not.
+    assert "## A" in text
+    assert "## B" not in text
+    assert "truncated to 60 chars" in text
+    assert "hlm_query / hlm_get_note" in text
+
+
+def test_prefetch_budget_never_drops_the_first_block():
+    from hlm import HLMProvider
+
+    provider = HLMProvider()
+
+    class Client:
+        def query(self, _query):
+            return {
+                "selected_memories": [
+                    {"title": "A", "excerpt": "x" * 500, "path": "a.md"},
+                    {"title": "B", "excerpt": "y" * 10, "path": "b.md"},
+                ]
+            }
+
+    provider._client = cast(HLMClient, Client())
+    provider._config = {"prefetch_char_budget": 60}
+    text = provider.prefetch("q")
+    assert "## A" in text
+    assert "## B" not in text
+    assert "truncated to 60 chars" in text

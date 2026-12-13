@@ -26,6 +26,7 @@ class HLMProvider(MemoryProvider):
 
     def __init__(self) -> None:
         self._client: HLMClient | None = None
+        self._config: dict[str, Any] = {}
         self._review_url = "http://127.0.0.1:8765"
 
     def is_available(self) -> bool:
@@ -42,6 +43,7 @@ class HLMProvider(MemoryProvider):
             config = json.loads(config_path.read_text(encoding="utf-8"))
         base_url = str(config.get("base_url") or "http://127.0.0.1:8765")
         self._review_url = str(config.get("review_url") or base_url)
+        timeout = float(config.get("timeout_seconds") or 30)
         secret_scope = build_profile_secret_scope(Path(home))
         scope_token = set_secret_scope(secret_scope)
         try:
@@ -50,7 +52,8 @@ class HLMProvider(MemoryProvider):
             reset_secret_scope(scope_token)
         if not token:
             raise RuntimeError("Hermes profile secret HLM_TOKEN is not configured")
-        self._client = HLMClient(base_url, token)
+        self._client = HLMClient(base_url, token, timeout=timeout)
+        self._config = config
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
         def tool(
@@ -158,10 +161,27 @@ class HLMProvider(MemoryProvider):
             raise RuntimeError("HLM provider is not initialized")
         result = self._client.query(query)
         memories = result["selected_memories"]
-        return "\n\n".join(
-            f"## {memory['title']}\n{memory['excerpt']}\nSource: {memory['path']}"
-            for memory in memories
-        )
+        budget = int(self._config.get("prefetch_char_budget", 4000))
+        parts: list[str] = []
+        used = 0
+        truncated = False
+        for memory in memories:
+            block = (
+                f"## {memory['title']}\n{memory['excerpt']}\n"
+                f"Source: {memory['path']}"
+            )
+            if used + len(block) > budget and parts:
+                truncated = True
+                break
+            parts.append(block)
+            used += len(block)
+        text = "\n\n".join(parts)
+        if truncated:
+            text += (
+                f"\n\n[Memory context truncated to {budget} chars; "
+                "use hlm_query / hlm_get_note for more.]"
+            )
+        return text
 
 
 __all__ = ["HLMProvider"]
