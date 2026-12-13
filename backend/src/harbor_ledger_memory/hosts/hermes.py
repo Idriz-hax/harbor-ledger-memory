@@ -18,7 +18,7 @@ def setup(*, hermes_home: Path | None = None) -> Path:
     source = files("harbor_ledger_memory").joinpath("hermes", "hlm")
     if not (source / "__init__.py").is_file():
         source = Path(__file__).resolve().parents[4] / "integrations" / "hermes" / "hlm"
-    for name in ("__init__.py", "client.py"):
+    for name in ("__init__.py", "client.py", "config_schema.py", "plugin.yaml"):
         src = source / name
         if not src.is_file():
             raise FileNotFoundError(f"Hermes integration resource missing: {src}")

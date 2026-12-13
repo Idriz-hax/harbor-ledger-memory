@@ -37,7 +37,13 @@ class HLMProvider(MemoryProvider):
         home = kwargs.get("hermes_home")
         if home is None:
             raise ValueError("Hermes profile hermes_home is required")
-        config_path = Path(home) / "plugins" / "hlm" / "config.json"
+        home_path = Path(home)
+        # `hermes memory setup` / the dashboard write the flat JSON panel
+        # config at <hermes_home>/hlm/config.json; manual installs and
+        # `hlm setup` write the legacy path below. Prefer the dashboard copy.
+        config_path = home_path / "hlm" / "config.json"
+        if not config_path.is_file():
+            config_path = home_path / "plugins" / "hlm" / "config.json"
         config: dict[str, Any] = {}
         if config_path.is_file():
             config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -130,15 +136,11 @@ class HLMProvider(MemoryProvider):
         handlers = {
             "hlm_query": lambda: client.query(arguments["query"]),
             "hlm_get_note": lambda: client.get_note(arguments["path"]),
-            "hlm_get_notes_batch": lambda: client.get_notes_batch(
-                arguments["paths"]
-            ),
+            "hlm_get_notes_batch": lambda: client.get_notes_batch(arguments["paths"]),
             "hlm_propose_write": lambda: client.propose_write(
                 arguments["path"], arguments["content"]
             ),
-            "hlm_propose_folder": lambda: client.propose_folder(
-                arguments["path"]
-            ),
+            "hlm_propose_folder": lambda: client.propose_folder(arguments["path"]),
             "hlm_pending_proposals": lambda: client.pending_proposals(
                 arguments.get("limit", 20), arguments.get("before_id")
             ),
@@ -167,8 +169,7 @@ class HLMProvider(MemoryProvider):
         truncated = False
         for memory in memories:
             block = (
-                f"## {memory['title']}\n{memory['excerpt']}\n"
-                f"Source: {memory['path']}"
+                f"## {memory['title']}\n{memory['excerpt']}\nSource: {memory['path']}"
             )
             if used + len(block) > budget and parts:
                 truncated = True
@@ -184,4 +185,9 @@ class HLMProvider(MemoryProvider):
         return text
 
 
-__all__ = ["HLMProvider"]
+__all__ = ["HLMProvider", "register"]
+
+
+def register(ctx: Any) -> None:
+    """Plugin entrypoint: register the HLM memory provider with Hermes."""
+    ctx.register_memory_provider(HLMProvider())

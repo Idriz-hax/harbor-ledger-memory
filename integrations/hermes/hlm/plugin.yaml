@@ -1,0 +1,28 @@
+name: hlm
+version: 1.0.0
+description: >-
+  Harbor Ledger Memory — self-hosted shared memory server. Query approved
+  notes, read full notes, propose writes/folders for review, and list
+  pending proposals over HTTP. Writes are proposals only; approval happens
+  in the HLM UI. Requires a reachable HLM service and a profile-scoped
+  HLM_TOKEN.
+author: Idriz-hax
+requires_hermes: ">=0.22"
+requires_env:
+  - HLM_TOKEN
+config_schema:
+  base_url:
+    type: str
+    description: Base URL of your HLM server (default http://127.0.0.1:8765).
+    default: http://127.0.0.1:8765
+  review_url:
+    type: str
+    description: URL shown with pending proposals; defaults to base_url.
+  timeout_seconds:
+    type: number
+    description: Per-request timeout for HLM API calls, in seconds.
+    default: 30
+  prefetch_char_budget:
+    type: number
+    description: Maximum characters of memory context injected per turn.
+    default: 4000

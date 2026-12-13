@@ -1,8 +1,25 @@
 # Hermes HLM memory provider
 
-Supported Hermes release: **v0.22.6**. The host supports user-directory providers in `$HERMES_HOME/plugins/<name>/`; this integration deliberately does not use an unverified Python entry point. It uses Hermes profile-scoped `get_secret("HLM_TOKEN")` and the stdlib HTTP client only.
+Supported Hermes release: **v0.22.6** (the plugin manifest declares `requires_hermes: >=0.22`; newer releases are not verified here). The host supports user-directory providers in `$HERMES_HOME/plugins/<name>/`; this integration deliberately does not use an unverified Python entry point. It uses Hermes profile-scoped `get_secret("HLM_TOKEN")` and the stdlib HTTP client only.
 
 ## Install
+
+### Plugin catalog (recommended)
+
+The repository ships a Hermes plugin manifest (`plugin.yaml`), a `register()`
+entrypoint, and a declarative config panel (`hlm/config_schema.py`). Install
+from the Hermes plugin catalog:
+
+```sh
+hermes plugins install hlm
+```
+
+Then run `hermes memory setup` (or open the dashboard memory panel) to set the
+HLM server URL and provide a profile-scoped `HLM_TOKEN`. The panel writes
+non-secret settings to `<HERMES_HOME>/hlm/config.json` and the token to the
+profile's secret store.
+
+### Guided HLM setup
 
 For guided setup, enable MCP in `hlm setup`, choose Hermes, then provide a token
 name and at least one folder to scope its read access. Setup installs the
@@ -12,14 +29,15 @@ secret, and the token value is never written to host config. Manage or revoke it
 later with `hlm token` or the HLM UI. The manual steps below are for standalone
 installation.
 
+### Manual
+
 From the HLM repository root, with Hermes installed and `HERMES_HOME` set to the
 intended profile directory (defaults to `~/.hermes`):
 
 ```sh
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 mkdir -p "$HERMES_HOME/plugins/hlm"
-cp integrations/hermes/hlm/__init__.py integrations/hermes/hlm/client.py \
-  "$HERMES_HOME/plugins/hlm/"
+cp integrations/hermes/hlm/*.py "$HERMES_HOME/plugins/hlm/"
 ```
 
 Configure the profile's Hermes secret `HLM_TOKEN` (never put the value in config or logs). Create `$HERMES_HOME/plugins/hlm/config.json`:
@@ -31,6 +49,22 @@ Configure the profile's Hermes secret `HLM_TOKEN` (never put the value in config
 ```
 
 Each profile reads its own config and Hermes secret scope. If `review_url` is omitted, pending proposal results link to that profile's configured `base_url` and include the instruction: “Open HLM and select Approvals in the navigation.” The default service URL is `http://127.0.0.1:8765`.
+
+### Provider configuration keys
+
+The provider reads `<HERMES_HOME>/hlm/config.json` first (written by
+`hermes memory setup` / the dashboard) and falls back to the legacy
+`<HERMES_HOME>/plugins/hlm/config.json` (written by `hlm setup` and manual
+installs). Recognised keys:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `base_url` | `http://127.0.0.1:8765` | HLM server base URL. Plain HTTP is accepted for loopback hosts only. |
+| `review_url` | `base_url` | URL shown with pending proposals. |
+| `timeout_seconds` | `30` | Per-request timeout for HLM API calls. |
+| `prefetch_char_budget` | `4000` | Maximum characters of memory context injected per turn; excess is truncated with an explicit notice. |
+
+`HLM_TOKEN` is a profile-scoped Hermes secret, never a config key.
 
 Agent-private memory is an optional HLM server feature and is off by default.
 When enabled with `HLM_AGENT_PRIVATE_ENABLED=true`, bind this profile's HLM

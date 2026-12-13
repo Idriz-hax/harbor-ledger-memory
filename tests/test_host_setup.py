@@ -133,7 +133,7 @@ def test_hermes_profile_config_preserves_keys_and_never_writes_token(tmp_path):
         / "hermes"
         / "hlm"
     )
-    for name in ("__init__.py", "client.py"):
+    for name in ("__init__.py", "client.py", "config_schema.py", "plugin.yaml"):
         assert (plugin / name).read_bytes() == (root / name).read_bytes()
     assert result == config
 

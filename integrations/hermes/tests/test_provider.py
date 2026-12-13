@@ -357,3 +357,66 @@ def test_prefetch_budget_never_drops_the_first_block():
     assert "## A" in text
     assert "## B" not in text
     assert "truncated to 60 chars" in text
+
+
+def test_register_registers_the_hlm_provider(monkeypatch):
+    _install_host(monkeypatch)
+    import hlm
+
+    registered = []
+
+    class FakeContext:
+        def register_memory_provider(self, provider):
+            registered.append(provider)
+
+    hlm.register(FakeContext())
+    assert [type(p).__name__ for p in registered] == ["HLMProvider"]
+
+
+def _config_only_profile(tmp_path, dashboard, legacy):
+    home = tmp_path / "profile"
+    if dashboard is not None:
+        (home / "hlm").mkdir(parents=True)
+        (home / "hlm" / "config.json").write_text(
+            json.dumps({"base_url": dashboard}), encoding="utf-8"
+        )
+    if legacy is not None:
+        (home / "plugins" / "hlm").mkdir(parents=True)
+        (home / "plugins" / "hlm" / "config.json").write_text(
+            json.dumps({"base_url": legacy}), encoding="utf-8"
+        )
+    return home
+
+
+def _capture_base_url(monkeypatch):
+    from hlm import HLMProvider
+
+    seen: dict[str, object] = {}
+
+    class CapturingClient:
+        def __init__(self, base_url, token, timeout=30):
+            seen["base_url"] = base_url
+
+    monkeypatch.setattr(
+        "hlm.build_profile_secret_scope", lambda path: {"HLM_TOKEN": "token"}
+    )
+    monkeypatch.setattr("hlm.HLMClient", CapturingClient)
+    return HLMProvider, seen
+
+
+def test_dashboard_config_path_wins_over_legacy(monkeypatch, tmp_path):
+    _install_host(monkeypatch)
+    provider_cls, seen = _capture_base_url(monkeypatch)
+    home = _config_only_profile(tmp_path, "http://dashboard:8765", "http://legacy:8765")
+
+    provider_cls().initialize("session", hermes_home=str(home))
+    assert seen["base_url"] == "http://dashboard:8765"
+
+
+def test_legacy_config_path_is_used_when_dashboard_absent(monkeypatch, tmp_path):
+    _install_host(monkeypatch)
+    provider_cls, seen = _capture_base_url(monkeypatch)
+    home = _config_only_profile(tmp_path, None, "http://legacy:8765")
+
+    provider_cls().initialize("session", hermes_home=str(home))
+    assert seen["base_url"] == "http://legacy:8765"
