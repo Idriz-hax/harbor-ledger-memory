@@ -45,6 +45,11 @@ from harbor_ledger_memory.services.proactive import ProactiveSurfacingService
 from harbor_ledger_memory.services.query import QueryService
 from harbor_ledger_memory.services.retrieval import HybridRetrievalService
 from harbor_ledger_memory.services.scan import ScanService, visible_scan_paths
+from harbor_ledger_memory.services.secure_storage import (
+    SecretKeyMissingError,
+    SecretStoreError,
+    SecretStoreService,
+)
 from harbor_ledger_memory.services.status import (
     CatalogStatusService,
     GraphService,
@@ -567,6 +572,122 @@ def build_mcp_server(
             )
             for path in paths
         ]
+
+    # ------------------------------------------------------------------
+    # Secure storage (encrypted secrets under the secure folder)
+    # ------------------------------------------------------------------
+
+    def _secret_store() -> SecretStoreService:
+        return SecretStoreService(settings)
+
+    def _secret_activity(action: str, path: str, tool: str) -> None:
+        """Record a secret operation without ever recording the value."""
+        scope = _scope()
+        activity_service.record(
+            "memory_access",
+            {
+                "action": action,
+                "path": path,
+                "tool": tool,
+                "scope_kind": scope.scope_kind,
+                "scope_id": scope.scope_id,
+            },
+        )
+
+    @mcp.tool()
+    def secret_list() -> str:  # pyright: ignore[reportUnusedFunction]
+        """List secure-storage entries readable by this token.
+
+        Returns names, summaries, and validity — never plaintext values.
+        """
+        policy = _policy()
+        store = _secret_store()
+        entries = [
+            {
+                "name": entry.name,
+                "path": entry.path.as_posix(),
+                "summary": entry.summary,
+                "valid": entry.valid,
+            }
+            for entry in store.list_entries()
+            if policy.can_read(entry.path)
+        ]
+        _secret_activity("secret_list", store.secure_root.as_posix(), "secret_list")
+        return json.dumps({"entries": entries}, ensure_ascii=False)
+
+    @mcp.tool()
+    def secret_get(name: str) -> str:  # pyright: ignore[reportUnusedFunction]
+        """Decrypt and return one secret value by name.
+
+        Requires read access to the secret's path; missing and
+        unauthorized secrets both answer "secret unavailable".
+        """
+        policy = _policy()
+        store = _secret_store()
+        try:
+            entry_path = store.entry_path(name)
+            if not policy.can_read(entry_path):
+                raise ToolError("secret unavailable")
+            value = store.get(name)
+        except SecretKeyMissingError as exc:
+            raise ToolError(str(exc)) from exc
+        except SecretStoreError as exc:
+            raise ToolError("secret unavailable") from exc
+        _secret_activity("secret_get", entry_path.as_posix(), "secret_get")
+        return json.dumps({"name": name, "value": value}, ensure_ascii=False)
+
+    @mcp.tool()
+    def secret_set(  # pyright: ignore[reportUnusedFunction]
+        name: str, value: str, summary: str | None = None
+    ) -> str:
+        """Encrypt and store a secret under ``name``, creating or replacing it.
+
+        Secrets are written directly (never proposed), so this requires
+        auto-write access to the secret's path.  The value is encrypted
+        before it is stored; only ciphertext reaches the vault and index.
+
+        Args:
+            name: Secret name (letters, digits, dots, underscores, hyphens).
+            value: Plaintext secret value.
+            summary: Optional non-secret description stored in frontmatter.
+        """
+        policy = _policy()
+        store = _secret_store()
+        try:
+            entry_path = store.entry_path(name)
+            if not policy.can_auto_write(entry_path):
+                raise ToolError(
+                    "token has no direct-write access to the secure storage "
+                    "section; secrets are written directly, never proposed"
+                )
+            entry = store.set(name, value, summary=summary)
+        except SecretStoreError as exc:
+            raise ToolError(str(exc)) from exc
+        _secret_activity("secret_set", entry.path.as_posix(), "secret_set")
+        return json.dumps(
+            {"name": entry.name, "path": entry.path.as_posix()}, ensure_ascii=False
+        )
+
+    @mcp.tool()
+    def secret_delete(name: str) -> str:  # pyright: ignore[reportUnusedFunction]
+        """Remove one secret from the secure section.
+
+        Requires auto-write access to the secret's path.
+        """
+        policy = _policy()
+        store = _secret_store()
+        try:
+            entry_path = store.entry_path(name)
+            if not policy.can_auto_write(entry_path):
+                raise ToolError(
+                    "token has no direct-write access to the secure storage "
+                    "section; secrets are written directly, never proposed"
+                )
+            removed = store.delete(name)
+        except SecretStoreError as exc:
+            raise ToolError(str(exc)) from exc
+        _secret_activity("secret_delete", entry_path.as_posix(), "secret_delete")
+        return json.dumps({"name": name, "deleted": removed}, ensure_ascii=False)
 
     @mcp.tool()
     def vault_list(prefix: str = "", limit: int = 200) -> str:  # pyright: ignore[reportUnusedFunction]

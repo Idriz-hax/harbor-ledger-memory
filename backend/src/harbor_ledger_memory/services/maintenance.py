@@ -862,6 +862,8 @@ class MaintenanceService:
         for note in notes:
             if note.path in pending:
                 continue
+            if note.type == "secret":
+                continue
             if policy is not None and not policy.can_read(PurePosixPath(note.path)):
                 continue
             frontmatter = self._frontmatter(note)

@@ -454,7 +454,12 @@ class ScanService:
                             )
                         )
                 else:
-                    text = embeddable_text(note.title, note.summary, note.content)
+                    text = embeddable_text(
+                        note.title,
+                        note.summary,
+                        note.content,
+                        include_content=note.type != "secret",
+                    )
                     if text is not None:
                         embedding_inputs.append((identity, text))
                 for diagnostic in note.diagnostics:
@@ -820,7 +825,12 @@ class ScanService:
         try:
             pending = session.execute(
                 select(
-                    Note.path, Note.title, Note.summary, Note.content, Note.content_hash
+                    Note.path,
+                    Note.title,
+                    Note.summary,
+                    Note.content,
+                    Note.content_hash,
+                    Note.type,
                 )
                 .outerjoin(
                     NoteEmbedding,
@@ -836,7 +846,12 @@ class ScanService:
                     (
                         row.path,
                         row.content_hash,
-                        embeddable_text(row.title, row.summary, row.content),
+                        embeddable_text(
+                            row.title,
+                            row.summary,
+                            row.content,
+                            include_content=row.type != "secret",
+                        ),
                     )
                     for row in batch
                 ]

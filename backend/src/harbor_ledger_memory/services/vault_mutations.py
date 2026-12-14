@@ -205,11 +205,13 @@ class VaultMutationService:
         boundary: VaultBoundary,
         activity_service: ActivityService,
         live_traversal: Any | None = None,
+        secure_root: PurePosixPath | None = None,
     ) -> None:
         self._session = session
         self.boundary = boundary
         self.activity_service = activity_service
         self.on_applying: Callable[[MemoryWriteProposal], None] | None = None
+        self._secure_root = secure_root
         self._live_traversal = live_traversal or NullLiveTraversalPublisher()
         self._traversal_trace: str | None = None
         self._traversal_sequence = 0
@@ -277,6 +279,7 @@ class VaultMutationService:
             boundary,
             activity_service or ActivityService(session),
             live_traversal,
+            secure_root=settings.secure_folder,
         )
 
     # ------------------------------------------------------------------
@@ -303,6 +306,20 @@ class VaultMutationService:
         pending for review.
         """
         identity = self.validate_path(path)
+        if (
+            operation == "write"
+            and self._secure_root is not None
+            and (
+                identity == self._secure_root
+                or identity.is_relative_to(self._secure_root)
+            )
+        ):
+            raise VaultWriteDenied(
+                f"{identity.as_posix()} is inside the secure storage section; "
+                "proposals would persist plaintext in the catalog — use the "
+                "secret surfaces instead (hlm secret set, the secret_set "
+                "tool, or PUT /api/v1/secrets/{name})"
+            )
         self._start_traversal()
         affected = self.affected_paths(identity)
         access = self._require_writable_paths(policy, affected)

@@ -143,6 +143,8 @@ class ConsolidationService:
         notes = self._session.scalars(select(Note).order_by(Note.path)).all()
         rows: list[_Row] = []
         for note in notes:
+            if note.type == "secret":
+                continue
             frontmatter: dict[str, Any] = {}
             try:
                 parsed = json.loads(note.frontmatter or "{}")

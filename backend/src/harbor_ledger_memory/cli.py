@@ -54,6 +54,12 @@ from harbor_ledger_memory.services.memory_marks import (
 from harbor_ledger_memory.services.query import QueryService
 from harbor_ledger_memory.services.scan import ScanService
 from harbor_ledger_memory.services.search import SearchService
+from harbor_ledger_memory.services.secure_storage import (
+    SecretStoreError,
+    SecretStoreService,
+    default_key_path,
+    write_key_file,
+)
 from harbor_ledger_memory.services.status import (
     CatalogStatusService,
     canonical_status_payload,
@@ -88,6 +94,11 @@ marks_app = typer.Typer(name="marks", help="Manage scoped explicit memory marks.
 app.add_typer(marks_app, name="marks")
 demo_app = typer.Typer(name="demo", help="Run isolated feature demonstrations.")
 app.add_typer(demo_app, name="demo")
+secret_app = typer.Typer(
+    name="secret",
+    help="Encrypted secure storage for passwords, API keys, and tokens.",
+)
+app.add_typer(secret_app, name="secret")
 
 
 @demo_app.command("agent-private")
@@ -1513,6 +1524,149 @@ def feedback(
             raise typer.BadParameter(str(exc)) from exc
         session.commit()
         typer.echo(f"Recorded {recorded} feedback mark(s) for trace {trace_id}")
+
+
+# ----------------------------------------------------------------------
+# Secret storage (encrypted at rest under the secure folder)
+# ----------------------------------------------------------------------
+
+
+def _secret_store() -> SecretStoreService:
+    return SecretStoreService(_load_settings())
+
+
+@secret_app.command("list")
+def secret_list(
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """List secure-storage entries (metadata only, never plaintext)."""
+    entries = _secret_store().list_entries()
+    _emit(
+        [
+            {
+                "name": entry.name,
+                "path": entry.path.as_posix(),
+                "summary": entry.summary,
+                "valid": entry.valid,
+                **({"detail": entry.detail} if entry.detail else {}),
+            }
+            for entry in entries
+        ],
+        json_output,
+    )
+
+
+@secret_app.command("get")
+def secret_get(name: str = typer.Argument(..., help="Secret name.")) -> None:
+    """Decrypt and print one secret value (owner surface)."""
+    try:
+        typer.echo(_secret_store().get(name))
+    except SecretStoreError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@secret_app.command("set")
+def secret_set(
+    name: str = typer.Argument(..., help="Secret name."),
+    value: str | None = typer.Option(
+        None, "--value", help="Plaintext value (visible in shell history)."
+    ),
+    value_stdin: bool = typer.Option(
+        False, "--value-stdin", help="Read the value from stdin."
+    ),
+    summary: str | None = typer.Option(
+        None, "--summary", help="Non-secret description stored in frontmatter."
+    ),
+) -> None:
+    """Encrypt a secret and store it under NAME, creating or replacing it.
+
+    The value is encrypted with AES-256-GCM before it touches the vault
+    file or the catalog; only ciphertext is stored.  When no master key
+    exists yet one is generated owner-only (mode 0600) automatically.
+    With no ``--value``/``--value-stdin`` the value is prompted for with
+    hidden input.
+    """
+    if value_stdin:
+        value = sys.stdin.read().rstrip("\n")
+    elif value is None:
+        value = getpass.getpass("Secret value (input hidden): ")
+    if not value:
+        raise typer.BadParameter("secret value must not be empty")
+    try:
+        entry = _secret_store().set(name, value, summary=summary)
+    except SecretStoreError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"Stored secret {entry.name} at {entry.path.as_posix()}")
+
+
+@secret_app.command("delete")
+def secret_delete(name: str = typer.Argument(..., help="Secret name.")) -> None:
+    """Remove one secret from the secure section."""
+    try:
+        removed = _secret_store().delete(name)
+    except SecretStoreError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if removed:
+        typer.echo(f"Deleted secret {name}")
+    else:
+        typer.echo(f"No secret named {name}")
+        raise typer.Exit(code=1)
+
+
+@secret_app.command("status")
+def secret_status(
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Show key source, key fingerprint, and entry counts."""
+    try:
+        _emit(_secret_store().key_status(), json_output)
+    except SecretStoreError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@secret_app.command("init-key")
+def secret_init_key(
+    force: bool = typer.Option(
+        False, "--force", help="Overwrite an existing key file."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Create the master key file (mode 0600) if it is missing."""
+    path = default_key_path()
+    if os.environ.get("HLM_SECRET_KEY", "").strip():
+        _emit(
+            {"path": str(path), "created": False, "source": "HLM_SECRET_KEY"},
+            json_output,
+        )
+        return
+    if path.is_file() and not force:
+        typer.echo(
+            f"Key file already exists: {path} (use --force to overwrite)",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    write_key_file(os.urandom(32), path)
+    _emit({"path": str(path), "created": True, "owner_only": True}, json_output)
+
+
+@secret_app.command("rotate-key")
+def secret_rotate_key(
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output."),
+) -> None:
+    """Re-encrypt every entry under a fresh master key.
+
+    The previous key is kept at ``secret.key.prev`` for recovery.
+    """
+    try:
+        count = _secret_store().rotate_key()
+    except SecretStoreError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    _emit({"rotated": count, "previous_key": "secret.key.prev"}, json_output)
 
 
 def main() -> None:

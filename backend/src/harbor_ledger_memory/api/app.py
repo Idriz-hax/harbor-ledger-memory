@@ -101,6 +101,11 @@ from harbor_ledger_memory.services.proactive import ProactiveSurfacingService
 from harbor_ledger_memory.services.query import QueryService
 from harbor_ledger_memory.services.retrieval import HybridRetrievalService
 from harbor_ledger_memory.services.scan import ScanService, visible_scan_paths
+from harbor_ledger_memory.services.secure_storage import (
+    SecretKeyMissingError,
+    SecretStoreError,
+    SecretStoreService,
+)
 from harbor_ledger_memory.services.status import (
     CatalogStatusService,
     token_status_payload,
@@ -168,6 +173,50 @@ class NoteContentBatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     paths: list[str] = Field(min_length=1, max_length=10)
+
+
+class SecretEntryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    path: str
+    summary: str = ""
+    valid: bool = True
+    detail: str = ""
+
+
+class SecretListResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entries: list[SecretEntryResponse]
+
+
+class SecretValueResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    value: str
+
+
+class SecretWriteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value: str = Field(min_length=1)
+    summary: str | None = None
+
+
+class SecretWriteResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    path: str
+
+
+class SecretDeleteResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    deleted: bool
 
 
 class NoteHistoryEntry(BaseModel):
@@ -434,6 +483,7 @@ class SettingsResponse(BaseModel):
 
     vault_path: str
     index_root: str
+    secure_folder: str
     folder_rules: list[FolderRule]
     embedding_model: str | None
     daily_consistency_scan_hours: int
@@ -1633,6 +1683,152 @@ def create_app(
             media_type="application/x-ndjson",
             headers={"Cache-Control": "no-store"},
         )
+
+    # ------------------------------------------------------------------
+    # Secure storage (encrypted secrets under the secure folder)
+    # ------------------------------------------------------------------
+
+    def _record_secret_activity(
+        action: str, path: str, tool: str, auth: AuthContext
+    ) -> None:
+        """Record a secret operation without ever recording the value."""
+        caller = auth.record
+        scope = token_scope(
+            caller.id if caller else None,
+            agent_principal=caller.agent_principal if caller else None,
+        )
+        activity_service.record(
+            "memory_access",
+            {
+                "action": action,
+                "path": path,
+                "tool": tool,
+                "scope_kind": scope.scope_kind,
+                "scope_id": scope.scope_id,
+            },
+        )
+
+    def _secret_store_or_422(name: str) -> tuple[SecretStoreService, PurePosixPath]:
+        store = SecretStoreService(settings)
+        try:
+            return store, store.entry_path(name)
+        except SecretStoreError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    @application.get("/api/v1/secrets", response_model=SecretListResponse)
+    def list_secrets(  # pyright: ignore[reportUnusedFunction]
+        auth: AuthContext = Depends(authenticated),
+    ) -> SecretListResponse:
+        """List readable secure-storage entries — metadata only, never values."""
+        store = SecretStoreService(settings)
+        entries = [
+            SecretEntryResponse(
+                name=entry.name,
+                path=entry.path.as_posix(),
+                summary=entry.summary,
+                valid=entry.valid,
+                detail=entry.detail,
+            )
+            for entry in store.list_entries()
+            if auth.policy.can_read(entry.path)
+        ]
+        _record_secret_activity(
+            "secret_list", store.secure_root.as_posix(), "list_secrets", auth
+        )
+        return SecretListResponse(entries=entries)
+
+    @application.get("/api/v1/secrets/{name}", response_model=SecretValueResponse)
+    def get_secret(  # pyright: ignore[reportUnusedFunction]
+        name: str,
+        response: Response,
+        auth: AuthContext = Depends(authenticated),
+    ) -> SecretValueResponse:
+        """Decrypt one secret; missing and unreadable both answer 404.
+
+        The response never caches: the plaintext value must not linger
+        in intermediary caches (mirrors ``/api/v1/notes/content``).
+        """
+        response.headers["Cache-Control"] = "no-store"
+        store, entry_path = _secret_store_or_422(name)
+        if not auth.policy.can_read(entry_path):
+            raise HTTPException(
+                status_code=404,
+                detail="secret unavailable",
+                headers={"Cache-Control": "no-store"},
+            )
+        try:
+            value = store.get(name)
+        except SecretKeyMissingError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=str(exc),
+                headers={"Cache-Control": "no-store"},
+            ) from exc
+        except SecretStoreError as exc:
+            raise HTTPException(
+                status_code=404,
+                detail="secret unavailable",
+                headers={"Cache-Control": "no-store"},
+            ) from exc
+        _record_secret_activity(
+            "secret_get", entry_path.as_posix(), "get_secret", auth
+        )
+        return SecretValueResponse(name=name, value=value)
+
+    @application.put("/api/v1/secrets/{name}", response_model=SecretWriteResponse)
+    def put_secret(  # pyright: ignore[reportUnusedFunction]
+        name: str,
+        body: SecretWriteRequest,
+        auth: AuthContext = Depends(authenticated),
+    ) -> SecretWriteResponse:
+        """Encrypt and store one secret (requires auto-write access).
+
+        Secrets are written directly — never proposed — so the catalog
+        never carries their plaintext.
+        """
+        store, entry_path = _secret_store_or_422(name)
+        if not auth.policy.can_auto_write(entry_path):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "token has no direct-write access to the secure "
+                    "storage section"
+                ),
+            )
+        try:
+            entry = store.set(name, body.value, summary=body.summary)
+        except SecretStoreError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        _record_secret_activity(
+            "secret_set", entry.path.as_posix(), "put_secret", auth
+        )
+        return SecretWriteResponse(name=entry.name, path=entry.path.as_posix())
+
+    @application.delete(
+        "/api/v1/secrets/{name}", response_model=SecretDeleteResponse
+    )
+    def delete_secret(  # pyright: ignore[reportUnusedFunction]
+        name: str,
+        auth: AuthContext = Depends(authenticated),
+    ) -> SecretDeleteResponse:
+        """Remove one secret (requires auto-write access)."""
+        store, entry_path = _secret_store_or_422(name)
+        if not auth.policy.can_auto_write(entry_path):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "token has no direct-write access to the secure "
+                    "storage section"
+                ),
+            )
+        try:
+            removed = store.delete(name)
+        except SecretStoreError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        _record_secret_activity(
+            "secret_delete", entry_path.as_posix(), "delete_secret", auth
+        )
+        return SecretDeleteResponse(name=name, deleted=removed)
 
     @application.post(
         "/api/v1/scan",
@@ -2947,6 +3143,23 @@ def create_app(
     ) -> SettingsResponse:
         return settings_response(auth.policy)
 
+    def _merge_display_settings(updates: dict[str, Any]) -> Settings:
+        """Merge an admin update over the live settings for validation.
+
+        ``model_dump`` always carries the current ``secure_folder``, so an
+        ``index_root`` change would leave it outside the new root and fail
+        validation.  When the caller is not updating ``secure_folder`` and
+        the inherited value no longer sits inside the new index root, drop
+        it so the model validator re-derives it from the new root.
+        """
+        merged = settings.model_dump(mode="json") | updates
+        secure = merged.get("secure_folder")
+        if secure is not None and "secure_folder" not in updates:
+            root = PurePosixPath(str(merged.get("index_root", ".")))
+            if not PurePosixPath(str(secure)).is_relative_to(root):
+                merged.pop("secure_folder")
+        return Settings.model_validate(merged)
+
     @application.put(
         "/api/v1/settings",
         response_model=SettingsUpdateResponse,
@@ -2986,14 +3199,10 @@ def create_app(
                             "token-rule restoration failed"
                         ) from compensation_error
                     raise
-                display_settings = Settings.model_validate(
-                    settings.model_dump(mode="json") | updates
-                )
+                display_settings = _merge_display_settings(updates)
         else:
             update_persistent_config(updates)
-            display_settings = Settings.model_validate(
-                settings.model_dump(mode="json") | updates
-            )
+            display_settings = _merge_display_settings(updates)
         # Keep other operational settings immutable until restart; token rules
         # above are updated immediately for both REST and MCP authentication.
         restart_required = any(key != "folder_rules" for key in updates)

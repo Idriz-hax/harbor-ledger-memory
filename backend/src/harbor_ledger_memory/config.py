@@ -343,6 +343,9 @@ class Settings(BaseSettings):
     index_root: PurePosixPath = Field(
         default=PurePosixPath("."), validation_alias="HLM_INDEX_ROOT"
     )
+    secure_folder: PurePosixPath = Field(
+        default=PurePosixPath("Secure"), validation_alias="HLM_SECURE_FOLDER"
+    )
     database_url: str = "sqlite:///data/memory.db"
     server_host: str = "127.0.0.1"
     server_port: int = 8765
@@ -386,6 +389,20 @@ class Settings(BaseSettings):
             raise ValueError("index root must use POSIX separators")
         return root
 
+    @field_validator("secure_folder", mode="before")
+    @classmethod
+    def validate_secure_folder(cls, value: object) -> PurePosixPath:
+        if not isinstance(value, (str, PurePosixPath)):
+            raise ValueError("secure folder must be a POSIX path")
+        folder = PurePosixPath(value)
+        if folder.is_absolute() or ".." in folder.parts:
+            raise ValueError("secure folder must be vault-relative")
+        if "\x00" in folder.as_posix():
+            raise ValueError("secure folder must not contain null bytes")
+        if "\\" in folder.as_posix():
+            raise ValueError("secure folder must use POSIX separators")
+        return folder
+
     @field_validator("folder_rules", mode="before")
     @classmethod
     def validate_folder_rules(cls, value: object) -> tuple[FolderRule, ...]:
@@ -395,6 +412,14 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_scope(self) -> Settings:
         validate_scope_values(self.index_root, self.folder_rules)
+        if "secure_folder" not in self.model_fields_set:
+            # The secure section defaults to a ``Secure`` folder *inside* the
+            # index root, so it stays within the vault boundary whatever the
+            # index root is (``.`` -> ``Secure``, ``AI`` -> ``AI/Secure``).
+            # An explicitly configured ``secure_folder`` is validated below.
+            self.secure_folder = self.index_root / "Secure"
+        if not self.secure_folder.is_relative_to(self.index_root):
+            raise ValueError("secure folder must sit inside the index root")
         if (
             self.frontend.enabled
             and self.frontend.mode == "lan"
@@ -508,6 +533,14 @@ def update_persistent_config(updates: dict[str, Any], path: Path | None = None) 
     if "vault_path" in merged:
         merged["vault_path"] = str(Path(str(merged["vault_path"])).expanduser())
     merged["index_root"] = index_root.as_posix()
+    if "secure_folder" in merged and "secure_folder" not in updates:
+        # An index_root change can leave a previously persisted
+        # secure_folder outside the new root; drop it so the settings
+        # validator re-derives it inside the new index root on load.
+        if not PurePosixPath(str(merged["secure_folder"])).is_relative_to(
+            index_root
+        ):
+            merged.pop("secure_folder")
     merged["folder_rules"] = [
         {"path": rule.path.as_posix(), "access": rule.access.value} for rule in rules
     ]
@@ -544,6 +577,7 @@ def config_payload(settings: Settings) -> dict[str, Any]:
     return {
         "vault_path": str(settings.vault_path.expanduser()),
         "index_root": settings.index_root.as_posix(),
+        "secure_folder": settings.secure_folder.as_posix(),
         "folder_rules": [
             {"path": rule.path.as_posix(), "access": rule.access.value}
             for rule in settings.folder_rules
@@ -570,6 +604,7 @@ def _persistent_values(path: Path | None = None) -> dict[str, Any]:
     for key in (
         "vault_path",
         "index_root",
+        "secure_folder",
         "folder_rules",
         "database_url",
         "server_host",
@@ -608,6 +643,7 @@ def _environment_values() -> dict[str, Any]:
     aliases = {
         "HLM_VAULT_PATH": "vault_path",
         "HLM_INDEX_ROOT": "index_root",
+        "HLM_SECURE_FOLDER": "secure_folder",
         "DATABASE_URL": "database_url",
         "SERVER_HOST": "server_host",
         "SERVER_PORT": "server_port",

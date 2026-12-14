@@ -26,15 +26,21 @@ def embeddable_text(
     title: str,
     summary: str | None,
     content: str | None,
+    *,
+    include_content: bool = True,
 ) -> str | None:
     """Concatenate title, summary, and first 2000 chars of content.
+
+    Pass ``include_content=False`` to embed only the title and summary —
+    used for secure-storage notes, whose body is ciphertext and would
+    only add noise to the vector space.
 
     Returns None if the resulting text is shorter than the minimum length.
     """
     parts = [title]
     if summary:
         parts.append(summary)
-    if content:
+    if content and include_content:
         parts.append(content[:_EMBEDDABLE_MAX])
     text = " ".join(parts).strip()
     if len(text) < _MIN_TEXT_LENGTH:
