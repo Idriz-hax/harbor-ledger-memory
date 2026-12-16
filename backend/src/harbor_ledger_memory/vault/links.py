@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Deterministic parsing of Obsidian wikilink syntax."""
 
 import re

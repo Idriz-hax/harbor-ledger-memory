@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Deterministic hybrid seed retrieval over the catalog."""
 
 from __future__ import annotations

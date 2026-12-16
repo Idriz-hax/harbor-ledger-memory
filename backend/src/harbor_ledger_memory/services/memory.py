@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Short-term memory service for recent query activity."""
 
 from __future__ import annotations

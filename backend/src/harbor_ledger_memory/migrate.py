@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Upgrade the catalog database with packaged Alembic migrations.
 
 Handles two scenarios:

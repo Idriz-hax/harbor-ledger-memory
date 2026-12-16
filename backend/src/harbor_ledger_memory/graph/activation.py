@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Bounded spreading activation over the project graph."""
 
 from __future__ import annotations

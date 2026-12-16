@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Application configuration, scope policy, and persistent settings."""
 
 from __future__ import annotations

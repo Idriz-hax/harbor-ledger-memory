@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Smallest-sufficient context package builder."""
 
 from __future__ import annotations

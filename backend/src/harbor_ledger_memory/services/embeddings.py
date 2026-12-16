@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Local sentence-transformer embedding service for semantic retrieval."""
 
 from __future__ import annotations

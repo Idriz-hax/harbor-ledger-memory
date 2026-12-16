@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Build the typed vault graph from explicit links and local folder structure."""
 
 from __future__ import annotations

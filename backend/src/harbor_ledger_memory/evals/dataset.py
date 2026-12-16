@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """JSONL dataset I/O for the eval harness.
 
 A dataset is a list of labelled retrieval cases: natural-language questions

@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Vault mutation policy engine with proposal lifecycle management."""
 
 from __future__ import annotations

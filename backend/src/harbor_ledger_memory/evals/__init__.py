@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Private-corpus retrieval evaluation harness.
 
 A dependency-free toolkit for measuring whether Harbor Ledger Memory actually

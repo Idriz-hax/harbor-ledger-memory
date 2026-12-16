@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Interactive, local-only first-run configuration."""
 
 from __future__ import annotations

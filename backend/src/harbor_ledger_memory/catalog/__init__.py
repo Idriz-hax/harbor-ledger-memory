@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Rebuildable SQLite persistence for parsed vault projections."""
 
 from .database import (

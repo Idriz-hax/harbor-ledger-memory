@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Deterministic temporal parsing for bi-temporal reconciliation.
 
 Everything here is pure string work — no LLM at write time.  Frontmatter

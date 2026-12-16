@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Orchestration service that composes retrieval, activation, context and trace."""
 
 from __future__ import annotations

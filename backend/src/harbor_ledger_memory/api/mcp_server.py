@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """MCP server exposing the memory index as tools over streamable HTTP.
 
 The server is built per :func:`create_app` call so its tools close over the

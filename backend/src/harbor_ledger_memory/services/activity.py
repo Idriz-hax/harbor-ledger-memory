@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Durable, bounded operational activity telemetry."""
 
 from __future__ import annotations

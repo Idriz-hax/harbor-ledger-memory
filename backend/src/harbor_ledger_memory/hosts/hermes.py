@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Hermes profile setup without touching profile secrets."""
 
 import json

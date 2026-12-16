@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Migration entry point using the same database URL resolution as runtime."""
 
 from __future__ import annotations

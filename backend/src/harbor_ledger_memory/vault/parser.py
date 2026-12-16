@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Parse the supported, read-only Markdown/Obsidian subset."""
 
 import re

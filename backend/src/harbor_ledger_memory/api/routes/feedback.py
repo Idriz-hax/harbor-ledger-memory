@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Feedback request and response models."""
 
 from __future__ import annotations

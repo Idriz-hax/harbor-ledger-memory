@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Safe OpenCode V2 remote MCP configuration."""
 
 from __future__ import annotations

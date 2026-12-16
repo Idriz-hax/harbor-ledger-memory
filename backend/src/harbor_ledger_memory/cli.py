@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Vault-scope CLI commands and local application management."""
 
 from __future__ import annotations

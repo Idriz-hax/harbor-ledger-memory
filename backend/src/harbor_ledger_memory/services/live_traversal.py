@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Ephemeral, bounded fan-out for live vault traversal events."""
 
 from collections.abc import Callable

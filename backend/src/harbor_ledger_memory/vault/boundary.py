@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Canonical access boundary for the configured vault projection."""
 
 from __future__ import annotations

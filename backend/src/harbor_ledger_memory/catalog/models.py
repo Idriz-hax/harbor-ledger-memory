@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """SQLAlchemy models for the disposable SQLite catalog."""
 
 from __future__ import annotations

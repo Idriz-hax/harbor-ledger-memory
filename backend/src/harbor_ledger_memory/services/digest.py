@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """The "what changed" digest: corpus changes plus claim supersessions.
 
 Phase 3 of the bi-temporal claim layer.  :func:`change_digest` merges

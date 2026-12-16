@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Deterministic, gated consolidation: duplicate merges, supersessions,
 and cluster summaries proposed into the existing approve queue.
 

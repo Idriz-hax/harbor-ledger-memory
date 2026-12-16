@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Encrypted secure storage for secrets kept alongside ordinary vault notes.
 
 Secrets live as Markdown notes under the configured ``secure_folder``

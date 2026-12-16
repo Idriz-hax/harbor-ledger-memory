@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Read-only, offline-first diagnostics for the local installation."""
 
 from __future__ import annotations

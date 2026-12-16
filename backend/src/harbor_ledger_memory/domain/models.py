@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Immutable models produced by the Markdown parser."""
 
 from __future__ import annotations

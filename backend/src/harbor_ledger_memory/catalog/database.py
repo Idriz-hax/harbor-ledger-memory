@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Database setup and persistence helpers for the disposable catalog."""
 
 from __future__ import annotations

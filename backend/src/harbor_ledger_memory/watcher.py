@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Defensive, debounced read-only watching of the admitted vault projection."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Deterministic, read-only full scans of the configured vault scope."""
 
 from __future__ import annotations

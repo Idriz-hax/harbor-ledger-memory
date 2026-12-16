@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Safe plain-text search over the catalog-owned SQLite FTS projection."""
 
 from __future__ import annotations

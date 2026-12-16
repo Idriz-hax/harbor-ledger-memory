@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Drive a labelled eval dataset through retrieval and score it.
 
 The runner is transport-agnostic: it takes any callable that maps a query

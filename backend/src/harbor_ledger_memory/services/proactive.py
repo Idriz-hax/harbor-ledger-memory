@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Proactive recall: deterministic, trigger-based surfacing over existing signals.
 
 The service answers two agent-initiated questions without an LLM and without

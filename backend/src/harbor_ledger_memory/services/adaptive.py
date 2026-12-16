@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Adaptive weight adjustment service for link learning."""
 
 from __future__ import annotations

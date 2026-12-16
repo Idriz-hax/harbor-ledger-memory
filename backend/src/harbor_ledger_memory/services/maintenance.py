@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Optional LLM-backed maintenance: corpus tidy-up and lesson distillation.
 
 The maintenance pass points HLM at an OpenAI-compatible chat completions

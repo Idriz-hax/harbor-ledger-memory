@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Per-token folder access policy evaluation."""
 
 from __future__ import annotations

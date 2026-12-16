@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Dispatch host-specific setup adapters."""
 
 from collections.abc import Callable

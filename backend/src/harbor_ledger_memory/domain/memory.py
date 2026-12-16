@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Immutable models for the memory persistence layer."""
 
 from __future__ import annotations

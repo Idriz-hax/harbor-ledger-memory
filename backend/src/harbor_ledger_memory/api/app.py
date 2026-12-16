@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """FastAPI application for local status, vault write proposals, and activity."""
 
 from __future__ import annotations

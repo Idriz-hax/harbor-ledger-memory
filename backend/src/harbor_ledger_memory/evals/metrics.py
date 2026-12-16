@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Retrieval quality metrics for the private-corpus eval harness.
 
 Pure functions over a ranked list of vault-relative note paths -- no I/O, no

@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Note-history query surface over the bi-temporal version archive."""
 
 from __future__ import annotations

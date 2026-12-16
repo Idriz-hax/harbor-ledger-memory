@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Process-local, expiring browser sessions for the Web UI."""
 
 from __future__ import annotations

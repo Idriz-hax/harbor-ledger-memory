@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Public retrieval request/result models and query settings."""
 
 from __future__ import annotations

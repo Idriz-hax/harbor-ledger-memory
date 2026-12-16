@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Project the catalog graph as a deterministic snapshot for API consumption."""
 
 from __future__ import annotations

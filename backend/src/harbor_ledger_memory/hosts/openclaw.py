@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Conservative OpenClaw setup; JSON5 configuration is left for manual merge."""
 
 from pathlib import Path

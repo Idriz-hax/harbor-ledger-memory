@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Token authentication: REST dependency, contextvars, MCP middleware helpers.
 
 Task 2: REST is always locked — zero active tokens no longer means open mode.

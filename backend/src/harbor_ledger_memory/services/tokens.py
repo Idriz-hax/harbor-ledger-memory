@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Persistent API tokens for source-level access control.
 
 Mirrors ``ActivityService`` construction (database URL + RLock-guarded

@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Read-only graph query service."""
 
 from __future__ import annotations

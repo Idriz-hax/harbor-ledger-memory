@@ -6,6 +6,7 @@ build-backend = "hatchling.build"
 name = "harbor-ledger-memory"
 version = "2.7.0"
 description = "Local neural memory for AI agents, built from an existing Markdown vault"
+authors = [{ name = "Idriz Haxhimolla", email = "idriz.hax@gmail.com" }]
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.12"

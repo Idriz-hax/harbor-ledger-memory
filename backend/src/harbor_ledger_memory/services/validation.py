@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Deterministic validation findings for the derived AI catalog."""
 
 from __future__ import annotations

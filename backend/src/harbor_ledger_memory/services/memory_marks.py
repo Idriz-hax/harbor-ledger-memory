@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Scoped, explicit memory marks; legacy adaptive state is intentionally inert."""
 
 from __future__ import annotations

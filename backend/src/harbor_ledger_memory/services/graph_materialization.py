@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Durable, policy-independent graph facts built during a catalog scan."""
 
 from __future__ import annotations

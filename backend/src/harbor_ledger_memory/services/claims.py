@@ -1,3 +1,4 @@
+# Author: Idriz Haxhimolla — https://github.com/Idriz-hax
 """Bi-temporal claim layer — extraction of frontmatter claims.
 
 Claims are supersede-not-delete ledger rows (catalog.models.Claim).
