@@ -49,3 +49,7 @@ docs/*
 !docs/assets/
 docs/assets/*
 !docs/assets/harbor-ledger-memory.png
+# Working documents: design specs and execution plans stay out of version
+# control.
+docs/specs/
+docs/plans/

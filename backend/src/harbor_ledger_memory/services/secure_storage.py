@@ -13,7 +13,8 @@ additional authenticated data, so an envelope copied between entries
 fails to decrypt.  Renaming a secret note in place therefore breaks
 decryption; rename by writing the new name and deleting the old one.
 
-See ``docs/specs/2026-12-14-secure-storage-design.md`` for the design.
+See ``docs/specs/2026-12-14-secure-storage-design.md`` (a local working
+document, not tracked in the repository) for the design.
 """
 
 from __future__ import annotations
