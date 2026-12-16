@@ -74,6 +74,16 @@ default.
 After upgrading the server, clients must disconnect and reconnect before using
 the MCP tools so the new tool and transport definitions are loaded.
 
+## Encrypted secrets
+
+The MCP also exposes `secret_list` (names, summaries, and validity — never
+plaintext), `secret_get` (decrypts one value), `secret_set` (encrypts and
+stores; direct-write only, secrets are never proposed), and `secret_delete`.
+Secret values are stored as AES-256-GCM ciphertext in the secure storage
+section (default `Secure/`), so only ciphertext reaches the catalog and the
+activity log. Use these for API tokens and passwords instead of storing
+plaintext in ordinary notes.
+
 ## OpenCode remote connection
 
 Create a named, read-only token scoped to the allowed folder (with `AI` as the

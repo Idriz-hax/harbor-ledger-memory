@@ -250,6 +250,17 @@ measurements, and limitations.
   within the configured folder rules. Version conflicts remain pending for
   review. MCP exposes `propose_write`, `approve_proposal`, and
   `reject_proposal` with the same policy-controlled lifecycle.
+- **Secrets are encrypted at rest in the vault.** Values stored with
+  `hlm secret set` (or the MCP `secret_set` tool) are encrypted with
+  AES-256-GCM before they touch disk, so the vault file, catalog index,
+  embeddings, note versions, and activity log carry ciphertext only. Secret
+  notes live under the configured secure folder (default `Secure/`, set with
+  `HLM_SECURE_FOLDER`). The 32-byte master key is kept outside the vault —
+  generated owner-only (mode 0600) at
+  `~/.config/harbor-ledger-memory/secret.key` on first use, or supplied via
+  `HLM_SECRET_KEY`. `hlm secret status` reports the key source and
+  fingerprint, and `hlm secret rotate-key` re-encrypts every entry under a
+  fresh key.
 - **Operational telemetry is restricted.** Activity history and streams require
   authentication and are filtered to the caller's readable paths. Graph
   traversal telemetry is live-only: it is intentionally lossy under backpressure,
@@ -597,6 +608,9 @@ hlm show-neighbours AI/Knowledge/INDEX.md
 hlm watch
 hlm config show --json
 hlm config set --index-root Projects --folder-rules '[{"path":"Projects/Private","access":"none"}]'
+hlm secret list
+hlm secret set github-token --value-stdin --summary "GitHub API token"
+hlm secret get github-token
 ```
 
 `scan` rebuilds the disposable catalog; `query` returns selected memories with
@@ -607,7 +621,9 @@ recovery action. `hlm config set` writes only the application TOML and reports
 that a restart is required. The local settings page is available at `/settings`
 with matching `GET`/`PUT` `/api/v1/settings` endpoints. There is no
 `short-term` CLI command; short-term state is managed only in SQL as part of
-query execution.
+query execution. The `secret` subcommands (`list`, `get`, `set`, `delete`,
+`status`, `init-key`, `rotate-key`) manage encrypted secrets stored under the
+secure folder; see Security and privacy above.
 
 `hlm doctor` is a read-only, offline-first diagnostic. It inspects configuration,
 vault availability, database schema and latest scan state, validation findings,

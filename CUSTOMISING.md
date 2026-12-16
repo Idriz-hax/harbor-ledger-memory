@@ -22,7 +22,8 @@ accent = "#f0b956"
 route = "#86c9c0"
 ```
 
-`preset` is one of `deepwater`, `low-tide`, `moonlit`, or `salt-marsh`.
+`preset` is one of `daylight`, `dusk`, `deepwater`, `low-tide`, `moonlit`, or
+`salt-marsh`; the default is `dusk`.
 `grid_size` is an integer from 4 through 128. `grid_opacity` is 0 through 1.
 `node_radius` is 2 through 32, and `node_opacity` is 0.1 through 1.0.
 
