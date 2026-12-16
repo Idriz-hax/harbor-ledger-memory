@@ -137,6 +137,21 @@ class ActivityService:
             self._session.flush()
             return _message_from_row(row)
 
+    def commit(self) -> None:
+        """Commit the staged transaction while holding the service lock.
+
+        :meth:`stage` flushes into the caller's transaction without
+        committing; whoever staged the batch must commit it.  That commit
+        must take the same lock as every other session mutation: while a
+        commit is in flight SQLAlchemy moves the transaction through its
+        ``PREPARED`` state, and a concurrent :meth:`stage` flush landing
+        inside that window fails with ``InvalidRequestError`` ("session is
+        in 'prepared' state").  Committing under the lock serialises the
+        whole transaction boundary against concurrent staging.
+        """
+        with self._lock:
+            self._session.commit()
+
     def publish(self, message: ActivityMessage) -> None:
         """Fan out an already-committed event to live subscribers."""
         with self._lock:

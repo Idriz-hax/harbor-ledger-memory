@@ -1,5 +1,6 @@
 """API tests for the query endpoint."""
 
+import threading
 from pathlib import Path, PurePosixPath
 
 from fastapi.testclient import TestClient
@@ -142,11 +143,14 @@ def test_trace_replay_isolated_across_token_principal_reassignment(
         unbound = client.post(
             "/api/v1/queries", json={"query": "unbound private prompt"}, headers=headers
         ).json()["trace_id"]
-        assert client.patch(
-            "/api/v1/tokens/agent",
-            json={"agent_principal": "alpha"},
-            headers=headers,
-        ).status_code == 200
+        assert (
+            client.patch(
+                "/api/v1/tokens/agent",
+                json={"agent_principal": "alpha"},
+                headers=headers,
+            ).status_code
+            == 200
+        )
         assert (
             client.get(f"/api/v1/traces/{unbound}", headers=headers).status_code == 404
         )
@@ -154,22 +158,30 @@ def test_trace_replay_isolated_across_token_principal_reassignment(
         alpha_trace = client.post(
             "/api/v1/queries", json={"query": "alpha private prompt"}, headers=headers
         ).json()["trace_id"]
-        assert client.get(
-            f"/api/v1/traces/{alpha_trace}", headers=headers
-        ).json()["query"] == "alpha private prompt"
-        assert client.patch(
-            "/api/v1/tokens/agent",
-            json={"agent_principal": "beta"},
-            headers=headers,
-        ).status_code == 400
-        assert client.patch(
-            "/api/v1/tokens/agent",
-            json={"agent_principal": None},
-            headers=headers,
-        ).status_code == 400
-        assert client.get(
-            f"/api/v1/traces/{alpha_trace}", headers=headers
-        ).json()["query"] == "alpha private prompt"
+        assert (
+            client.get(f"/api/v1/traces/{alpha_trace}", headers=headers).json()["query"]
+            == "alpha private prompt"
+        )
+        assert (
+            client.patch(
+                "/api/v1/tokens/agent",
+                json={"agent_principal": "beta"},
+                headers=headers,
+            ).status_code
+            == 400
+        )
+        assert (
+            client.patch(
+                "/api/v1/tokens/agent",
+                json={"agent_principal": None},
+                headers=headers,
+            ).status_code
+            == 400
+        )
+        assert (
+            client.get(f"/api/v1/traces/{alpha_trace}", headers=headers).json()["query"]
+            == "alpha private prompt"
+        )
 
 
 def test_feedback_api_rejects_invalid_feedback_with_400(tmp_path: Path) -> None:
@@ -325,3 +337,56 @@ def test_query_api_validates_request(tmp_path: Path) -> None:
         json={},
     )
     assert response.status_code == 422
+
+
+def test_concurrent_query_burst_no_prepared_state_conflict(
+    tmp_path: Path,
+) -> None:
+    """A concurrent query burst must not 500 on the shared activity session.
+
+    Every query stages its telemetry into the app-level ActivityService and
+    commits the batch once per request.  While one request's commit is in
+    flight, SQLAlchemy moves the transaction through its ``PREPARED`` state;
+    a concurrent ``stage()`` flush landing inside that window used to raise
+    ``InvalidRequestError`` ("session is in 'prepared' state").  Every
+    session mutation is serialised under the service lock; this burst is the
+    regression gate for that.
+    """
+    settings = _seed_catalog_for_query(tmp_path)
+    client = authed_client(settings)
+
+    queries = ["memory systems", "context windows", "working memory"]
+    failures: list[str] = []
+    failures_lock = threading.Lock()
+
+    def worker(worker_id: int) -> None:
+        for index in range(30):
+            try:
+                response = client.post(
+                    "/api/v1/queries",
+                    json={"query": queries[(worker_id + index) % len(queries)]},
+                )
+            except Exception as exc:
+                # TestClient re-raises unhandled app exceptions instead of
+                # returning a 500; a raised error is a failed query too.
+                with failures_lock:
+                    failures.append(f"raised {type(exc).__name__}: {exc}"[:220])
+                continue
+            if response.status_code != 200:
+                with failures_lock:
+                    failures.append(f"{response.status_code}: {response.text[:200]}")
+
+    threads = [threading.Thread(target=worker, args=(wid,)) for wid in range(12)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert not failures, (
+        f"{len(failures)} of 360 concurrent queries failed: {failures[:3]}"
+    )
+
+    # The shared session must be healthy after the burst, not merely a
+    # survivor of it: one more serial query has to succeed.
+    follow_up = client.post("/api/v1/queries", json={"query": "memory systems"})
+    assert follow_up.status_code == 200

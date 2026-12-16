@@ -261,7 +261,7 @@ class QueryService:
         # out: one fsync per query instead of one per event.  The activity
         # service owns its session when built from a URL and shares the
         # query session when built from one — either way the batch commits
-        # atomically through its own session.
+        # atomically through the service's own lock-protected commit().
         activity_messages = [
             self._activity_service.stage(
                 "query",
@@ -292,7 +292,7 @@ class QueryService:
                 for memory in selected
             ],
         ]
-        self._activity_service.session.commit()
+        self._activity_service.commit()
         for message in activity_messages:
             self._activity_service.publish(message)
 
