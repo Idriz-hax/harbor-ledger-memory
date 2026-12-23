@@ -2,7 +2,18 @@
 
 **Author:** [Idriz Haxhimolla](https://github.com/Idriz-hax) · Local neural memory for AI agents, built from an existing Markdown vault.
 
-**Listed in the official [Hermes community plugin catalog](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/hlm.yaml)** — HLM ships as a memory plugin for Hermes agents.
+**Now a Hermes addon.** One command gives a Hermes agent self-hosted long-term
+memory over your vault — automatic recall of approved notes, on-demand
+query/read tools, and human-approved write proposals, all against your own HLM
+server. No third-party endpoints, no telemetry:
+
+```sh
+hermes plugins install hlm
+```
+
+[Marketplace listing](https://hermesagent.com/marketplace/hlm) ·
+[Catalog entry](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/hlm.yaml) ·
+[Hermes provider guide](integrations/hermes/README.md)
 
 Harbor Ledger Memory is local neural memory for AI agents that works with an existing Markdown vault. Obsidian is a compatible vault application, not a product requirement. It builds a rebuildable index with lexical search, optional semantic search, knowledge-graph context, and Model Context Protocol (MCP) tools. Your Markdown files remain authoritative: the service never rewrites vault content outside its policy-controlled proposal and approval workflow.
 
