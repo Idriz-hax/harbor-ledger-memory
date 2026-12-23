@@ -166,6 +166,15 @@ const lightenHex = (hex: string, amount: number) => {
   }
   return `#${((mix(16) << 16) | (mix(8) << 8) | mix(0)).toString(16).padStart(6, '0')}`
 }
+/* Blend two hex colours. Links carry a dark mix of their endpoints' tints
+   so edges read as faint veins between the beads instead of flat grey
+   strokes floating over the chart. */
+const mixHex = (left: string, right: string, amount: number) => {
+  const a = parseInt(left.slice(1), 16)
+  const b = parseInt(right.slice(1), 16)
+  const channel = (shift: number) => Math.round(((a >> shift) & 255) * (1 - amount) + ((b >> shift) & 255) * amount)
+  return `#${((channel(16) << 16) | (channel(8) << 8) | channel(0)).toString(16).padStart(6, '0')}`
+}
 
 /* Build Cytoscape stylesheet — Obsidian-style monochrome chart; node size tracks
    connection count, folder colours are an opt-in variant, and nodes carry
@@ -217,7 +226,12 @@ const computeStyles = (small = false, folderColors = false): StylesheetJson => [
     'border-width': '2.5',
   }},
   { selector: 'edge', style: {
-    'line-color': graphPalette.edge,
+    /* Per-edge mapper: links carry a dark blend of their endpoints' folder
+       tints (see applyView), so the web reads as veins between beads.
+       Monochrome mode keeps the flat grey stroke. */
+    'line-color': (ele: { data: (key: string) => unknown }) => (
+      folderColors ? String(ele.data('vein') ?? graphPalette.edge) : graphPalette.edge
+    ),
     width: '1',
     opacity: graphPalette.edgeOpacity,
     'curve-style': 'straight',
@@ -316,7 +330,12 @@ const applyView = (instance: Core, view: GraphView, layoutSeed?: string | number
        classes: view.level === 2 && isIndexPath(cluster.scope) ? 'index-port'
       : 'file-node',
   }))
-  const desiredEdges = view.edges.map(edge => ({ data: { id: edge.id, source: edge.source, target: edge.target, weight: edge.weight, edge_type: edge.edge_type } }))
+  /* Edge veins: each link blends its endpoints' folder tints and darkens
+     them toward the chart background, so connections read as faint vessels
+     carrying their regions' colour instead of flat grey strokes. */
+  const nodeTint = new Map(desiredNodes.map(node => [String(node.data.id), String(node.data.color ?? graphPalette.node)]))
+  const desiredEdges = view.edges.map(edge => ({ data: { id: edge.id, source: edge.source, target: edge.target, weight: edge.weight, edge_type: edge.edge_type,
+    vein: mixHex(mixHex(nodeTint.get(String(edge.source)) ?? graphPalette.node, nodeTint.get(String(edge.target)) ?? graphPalette.node, 0.5), graphPalette.background, 0.45) } }))
   const desiredIds = new Set([...desiredNodes.map(n => String(n.data.id)), ...desiredEdges.map(e => String(e.data.id))])
   const current = instance.elements()
   const currentIds = new Set(current.map(el => String(el.id())))
@@ -328,6 +347,14 @@ const applyView = (instance: Core, view: GraphView, layoutSeed?: string | number
       existing.forEach(el => Object.entries(n.data).forEach(([key, value]) => el.data(key, value)))
       existing.removeClass('index-port file-node')
       existing.addClass(String(n.classes))
+    }
+  })
+  /* Keep vein colours fresh when a view replaces another: tints derive from
+     the new scope list, so stale edge data would paint old regions. */
+  desiredEdges.forEach(e => {
+    if (currentIds.has(String(e.data.id))) {
+      const existing = instance.getElementById(String(e.data.id))
+      existing.forEach(el => Object.entries(e.data).forEach(([key, value]) => el.data(key, value)))
     }
   })
 
@@ -1014,6 +1041,9 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
          <Paper ref={chartContainer} className="tide-atlas" sx={{ position: 'relative', height: chartHeight, width: '100vw', overflow: 'hidden', bgcolor: 'transparent', border: 0, borderRadius: 0 }}>
        {/* Cytoscape graph */}
        <Box ref={container} role="application" tabIndex={0} aria-label="Tide Atlas memory chart. Pan and zoom to explore notes." sx={{ position: 'absolute', inset: 0, cursor: 'grab', '&:active': { cursor: 'grabbing' } }} />
+       {/* Depth vignette: darkens the chart periphery so the lit beads read
+           as sitting in space rather than on a flat sheet. Pointer-transparent. */}
+       <Box aria-hidden sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', background: 'radial-gradient(ellipse at center, rgba(0,0,0,0) 42%, rgba(8,9,12,0.28) 74%, rgba(6,7,10,0.55) 100%)' }} />
         {!error && view && view.clusters.length === 0 && <Box role="status" aria-live="polite"><Typography component="h2" className="atlas-empty-state">{publicGraphOnly ? 'No notes to display. Browse ledger entries.' : 'No notes to display. Browse ledger entries or rescan.'}</Typography></Box>}
        <Box className="atlas-readout" aria-label="Chart totals"><span><strong>{view?.clusters.reduce((total, cluster) => total + cluster.member_count, 0) ?? '—'}</strong> NOTES</span><i /><span><strong>{view?.edges.length ?? '—'}</strong> LINKS</span><i /><span><strong>{folderGroups.length || '—'}</strong> COLLECTIONS</span></Box>
 

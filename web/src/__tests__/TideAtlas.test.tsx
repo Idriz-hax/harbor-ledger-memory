@@ -72,8 +72,9 @@ describe('TideAtlas controls and viewport', () => {
     expect(node?.['border-color']).toBe('data(rim)')
     expect(node?.['underlay-opacity']).toBe(0.22)
     expect(node?.['width']).toBe('mapData(degree, 0, 24, 11, 32)')
-    expect(edge?.['line-color']).toBe('#444444')
     expect(edge?.['opacity']).toBe(0.4)
+    /* Edges carry a per-edge vein colour mapper, not a flat stroke. */
+    expect(typeof edge?.['line-color']).toBe('function')
   })
   it('sizes nodes from connection count', async () => {
     mockAtlas([{ level: 2, scope: null, generation: 'level-2', clusters: [cluster('one', 'AI'), cluster('two', 'AI'), cluster('three', 'AI')], edges: [
@@ -85,6 +86,11 @@ describe('TideAtlas controls and viewport', () => {
     expect(cytoscapeMock.node('one').data('degree')).toBe(2)
     expect(cytoscapeMock.node('two').data('degree')).toBe(1)
     expect(cytoscapeMock.node('three').data('degree')).toBe(1)
+    /* Every edge carries a vein colour derived from its endpoints' tints. */
+    const edgeData = (cytoscapeMock.current as unknown as { els: Array<{ data: Record<string, unknown> }> })
+      .els.filter(el => el.data.id === 'e1' || el.data.id === 'e2').map(el => el.data.vein)
+    expect(edgeData).toHaveLength(2)
+    for (const vein of edgeData) expect(String(vein)).toMatch(/^#[0-9a-f]{6}$/)
   })
   it('toggles folder node colours without rebuilding the core', async () => {
     mockAtlas([view(2, null)])
