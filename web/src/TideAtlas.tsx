@@ -147,25 +147,17 @@ export const relativeActivityTime = (createdAt: string, now = Date.now()) => {
 }
 
 /* Build Cytoscape stylesheet — Obsidian-style monochrome chart; node size tracks
-   connection count and folder colours are an opt-in variant. */
+   connection count, folder colours are an opt-in variant, and nodes carry
+   no text — identity lives in the ledger browser list and the detail panel. */
 const computeStyles = (small = false, folderColors = false): StylesheetJson => [
   { selector: 'node', style: {
-    label: 'data(label)',
+    label: '',
     'background-color': folderColors ? 'data(color)' : graphPalette.node,
     'border-color': folderColors ? 'data(color)' : graphPalette.node,
     'border-width': '1.5',
-    color: folderColors ? '#e6e5dc' : graphPalette.nodeLabel,
-    'font-family': '"IBM Plex Sans", sans-serif',
-    'font-size': small ? '16' : '9',
     width: small ? 'mapData(degree, 0, 24, 8, 24)' : 'mapData(degree, 0, 24, 11, 32)',
     height: small ? 'mapData(degree, 0, 24, 8, 24)' : 'mapData(degree, 0, 24, 11, 32)',
     shape: 'ellipse',
-    'text-valign': 'bottom',
-    'text-margin-y': 5,
-    'text-opacity': 0.9,
-    'min-zoomed-font-size': small ? 6 : 8,
-    'text-wrap': 'ellipsis',
-    'text-max-width': '100',
   }},
   { selector: 'node.index-port', style: {
     shape: 'diamond',
@@ -183,10 +175,6 @@ const computeStyles = (small = false, folderColors = false): StylesheetJson => [
   { selector: 'node:selected', style: {
     'border-width': '3',
     'border-color': '#b77a22',
-    'text-opacity': 1,
-    'min-zoomed-font-size': 0,
-    'font-weight': 'bold',
-    'font-size': '11',
     'z-index': 99,
   }},
   { selector: 'node:active', style: {
@@ -209,8 +197,6 @@ const computeStyles = (small = false, folderColors = false): StylesheetJson => [
     opacity: 0.16,
   }},
   { selector: 'node.is-neighbor', style: {
-    'text-opacity': 1,
-    'min-zoomed-font-size': 0,
     'z-index': 98,
   }},
   { selector: 'edge.is-neighbor', style: {

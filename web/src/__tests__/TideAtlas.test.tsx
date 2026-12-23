@@ -39,15 +39,14 @@ class MockTraversalEventSource {
 }
 
 describe('TideAtlas controls and viewport', () => {
-  it('reveals subdued node labels only when zoomed close enough', () => {
+  it('renders nodes without text labels', () => {
     mockAtlas([view(2, null)])
     render(<TideAtlas events={[]} />)
     const styles = (cytoscapeMock.current as unknown as { styleList: Array<{ selector: string; style: Record<string, unknown> }> }).styleList
     const node = styles.find(rule => rule.selector === 'node')?.style
-    expect(node?.['font-size']).toBe('9')
-    expect(node?.['text-opacity']).toBeGreaterThan(0)
-    expect(node?.['text-opacity']).toBeLessThan(1)
-    expect(node?.['min-zoomed-font-size']).toBeGreaterThan(0)
+    expect(node?.['label']).toBe('')
+    expect(node?.['text-opacity']).toBeUndefined()
+    expect(node?.['min-zoomed-font-size']).toBeUndefined()
   })
   it('uses supported underlay styles for traversal highlights', () => {
     mockAtlas([view(2, null)])
@@ -68,7 +67,6 @@ describe('TideAtlas controls and viewport', () => {
     expect(node?.['background-color']).toBe('data(color)')
     expect(node?.['border-color']).toBe('data(color)')
     expect(node?.['width']).toBe('mapData(degree, 0, 24, 11, 32)')
-    expect(node?.['color']).toBe('#e6e5dc')
     expect(edge?.['line-color']).toBe('#444444')
     expect(edge?.['opacity']).toBe(0.4)
   })
@@ -100,15 +98,15 @@ describe('TideAtlas controls and viewport', () => {
     expect(window.localStorage.getItem('hlm:tide-atlas:folder-colors')).toBe('1')
     expect(cytoscapeMock.createCalls).toBe(1)
   })
-  it('uses larger node labels on mobile without rebuilding the graph', async () => {
+  it('uses larger nodes on mobile without rebuilding the graph', async () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width:700px)', media: query, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() }))
     mockAtlas([view(2, null)])
     render(<TideAtlas events={[]} />)
     await waitFor(() => {
       const styles = (cytoscapeMock.current as unknown as { styleList: Array<{ selector: string; style: Record<string, unknown> }> }).styleList
       const node = styles.find(rule => rule.selector === 'node')?.style
-      expect(node?.['font-size']).toBe('16')
-      expect(node?.['min-zoomed-font-size']).toBe(6)
+      expect(node?.['width']).toBe('mapData(degree, 0, 24, 8, 24)')
+      expect(node?.['label']).toBe('')
     })
     expect(cytoscapeMock.createCalls).toBe(1)
   })
