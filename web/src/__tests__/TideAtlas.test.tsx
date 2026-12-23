@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { TideAtlas, activityTarget, folderGroupColor, readableActivityType, relativeActivityTime, topLevelFolder } from '../TideAtlas'
+import { TideAtlas, activityTarget, colorGroups, folderColorMap, readableActivityType, relativeActivityTime, topLevelFolder } from '../TideAtlas'
 import { cytoscapeMock, emitMockEvent, setMockZoom } from '../test/cytoscape-mock'
 import { ToastProvider } from '../ToastProvider'
 
@@ -59,16 +59,16 @@ describe('TideAtlas controls and viewport', () => {
     expect(pulse).toMatchObject({ 'underlay-padding': 28, 'underlay-opacity': 1 })
     expect(styles.flatMap(rule => Object.keys(rule.style)).some(property => property.startsWith('shadow-'))).toBe(false)
   })
-  it('defaults to the monochrome Obsidian chart palette', () => {
+  it('defaults to the folder-colour chart', () => {
     mockAtlas([view(2, null)])
     render(<TideAtlas events={[]} />)
     const styles = (cytoscapeMock.current as unknown as { styleList: Array<{ selector: string; style: Record<string, unknown> }> }).styleList
     const node = styles.find(rule => rule.selector === 'node')?.style
     const edge = styles.find(rule => rule.selector === 'edge')?.style
-    expect(node?.['background-color']).toBe('#a0a0a0')
-    expect(node?.['border-color']).toBe('#a0a0a0')
+    expect(node?.['background-color']).toBe('data(color)')
+    expect(node?.['border-color']).toBe('data(color)')
     expect(node?.['width']).toBe('mapData(degree, 0, 24, 11, 32)')
-    expect(node?.['color']).toBe('#ababab')
+    expect(node?.['color']).toBe('#e6e5dc')
     expect(edge?.['line-color']).toBe('#444444')
     expect(edge?.['opacity']).toBe(0.4)
   })
@@ -92,12 +92,12 @@ describe('TideAtlas controls and viewport', () => {
       return styles.find(rule => rule.selector === 'node')?.style
     }
     await userEvent.click(screen.getByRole('button', { name }))
-    await waitFor(() => expect(nodeStyle()?.['background-color']).toBe('data(color)'))
-    expect(cytoscapeMock.createCalls).toBe(1)
-    expect(window.localStorage.getItem('hlm:tide-atlas:folder-colors')).toBe('1')
-    await userEvent.click(screen.getByRole('button', { name }))
     await waitFor(() => expect(nodeStyle()?.['background-color']).toBe('#a0a0a0'))
+    expect(cytoscapeMock.createCalls).toBe(1)
     expect(window.localStorage.getItem('hlm:tide-atlas:folder-colors')).toBe('0')
+    await userEvent.click(screen.getByRole('button', { name }))
+    await waitFor(() => expect(nodeStyle()?.['background-color']).toBe('data(color)'))
+    expect(window.localStorage.getItem('hlm:tide-atlas:folder-colors')).toBe('1')
     expect(cytoscapeMock.createCalls).toBe(1)
   })
   it('uses larger node labels on mobile without rebuilding the graph', async () => {
@@ -216,8 +216,31 @@ describe('TideAtlas controls and viewport', () => {
   it('assigns stable accessible colors by top-level folder', () => {
     expect(topLevelFolder('AI/Notes/Harbor.md')).toBe('AI')
     expect(topLevelFolder('/')).toBe('(root)')
-    expect(folderGroupColor('AI')).toBe(folderGroupColor('AI'))
-    expect(folderGroupColor('AI')).not.toBe(folderGroupColor('Projects'))
+    const vaultFolders = ['AI', 'Calendar', 'Schedule', 'HDA', 'Archive', 'House research', 'Personal', 'Cars', '.trash', 'Uni', 'DND notes', 'Books', 'Hermes', 'INDEX.md', 'Secure']
+    const tints = folderColorMap(vaultFolders)
+    expect(tints.size).toBe(vaultFolders.length)
+    expect(new Set(tints.values()).size).toBe(vaultFolders.length)
+    expect(folderColorMap([...vaultFolders].reverse()).get('AI')).toBe(tints.get('AI'))
+    expect(folderColorMap(vaultFolders)).toEqual(tints)
+  })
+
+  it('splits dominant folders so neighbouring regions differ', () => {
+    const scopes = [
+      ...Array.from({ length: 60 }, (_, i) => `AI/Projects/harbor-ledger-memory/note-${i}.md`),
+      ...Array.from({ length: 40 }, (_, i) => `AI/Projects/glimpse-dock/note-${i}.md`),
+      ...Array.from({ length: 10 }, (_, i) => `AI/Knowledge/note-${i}.md`),
+      ...Array.from({ length: 10 }, (_, i) => `Calendar/day-${i}.md`),
+    ]
+    const groups = colorGroups(scopes)
+    expect(groups[0]).toBe('AI/Projects/harbor-ledger-memory')
+    expect(groups[60]).toBe('AI/Projects/glimpse-dock')
+    expect(groups[100]).toBe('AI/Knowledge')
+    expect(groups[110]).toBe('Calendar')
+    // deterministic and order-independent per scope
+    expect(colorGroups([...scopes].reverse())).toEqual([...groups].reverse())
+    // a folder whose children are all singletons stays whole even when dominant
+    const solo = Array.from({ length: 50 }, (_, i) => `Solo/file-${i}.md`)
+    expect(new Set(colorGroups(solo))).toEqual(new Set(['Solo']))
   })
 
   it('fits the initial graph once after all first-view nodes render', async () => {

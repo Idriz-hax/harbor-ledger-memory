@@ -27,27 +27,99 @@ const eventToKind = (eventType: string, action?: unknown): ActivityKind => {
   return 'default'
 }
 
-const folderPalette = ['#7897a8', '#718ca6', '#9a879f', '#bd795f', '#bf9a68', '#6d9aa0', '#a47882', '#91a07a'] as const
-
-/* Node colouring is a preference, not a default: the Obsidian-style monochrome
-   chart ships first, folder colours are opt-in and persisted per browser. */
+/* Folder colouring is on by default so projects and folders can be told
+   apart at a glance; the palette toggle switches back to the monochrome
+   Obsidian chart and the choice persists per browser. */
 const FOLDER_COLOR_KEY = 'hlm:tide-atlas:folder-colors'
 const readFolderColorsPreference = () => {
-  try { return window.localStorage.getItem(FOLDER_COLOR_KEY) === '1' } catch { return false }
+  try { return window.localStorage.getItem(FOLDER_COLOR_KEY) !== '0' } catch { return true }
 }
 
 export const topLevelFolder = (scope: string) => scope.split('/').filter(Boolean)[0] || '(root)'
 
-const stableHash = (value: string) => [...value].reduce((hash, character) => ((hash * 31) + character.charCodeAt(0)) >>> 0, 2166136261)
+/* One distinguishable colour per top-level folder. Folders are sorted
+   alphabetically for a stable index; the golden angle spreads hues across
+   the full wheel; saturation and lightness then cycle on a period of 5
+   (coprime with the 8-index gap between the closest hue pairs) over a
+   wide muted-to-vivid range, so no two folders share a family.
+   Deterministic: the same folder set always yields the same palette,
+   across reloads and views. */
+const hslToHex = (hue: number, saturation: number, lightness: number) => {
+  const s = saturation / 100
+  const l = lightness / 100
+  const channel = (n: number) => {
+    const k = (n + hue / 30) % 12
+    const a = s * Math.min(l, 1 - l)
+    const value = l - a * Math.max(-1, Math.min(k - 3, Math.min(9 - k, 1)))
+    return Math.round(value * 255).toString(16).padStart(2, '0')
+  }
+  return `#${channel(0)}${channel(8)}${channel(4)}`
+}
+
+export const folderColorMap = (folders: Iterable<string>) => new Map(
+  [...new Set(folders)].sort().map((folder, index) => [
+    folder,
+    hslToHex(
+      (index * 137.508) % 360,
+      45 + (index % 5) * 10,
+      48 + ((index * 2) % 5) * 7,
+    ),
+  ]),
+)
+
+/* Spatially close clusters are usually notes from the same folder, so
+   colouring by top-level folder paints every neighbour the same hue —
+   and a folder holding most of the vault (AI is 64% of ours) paints the
+   whole chart one colour. Split any folder that dominates the chart into
+   its subfolders until every group holds at most MAX_GROUP_SHARE of the
+   nodes, so neighbouring regions carry different colours and no single
+   hue dominates the view. Folders whose children are all singletons
+   (daily-note calendars) stay whole. Deterministic: groups derive purely
+   from the scope list, stable across reloads and view changes. */
+const MAX_GROUP_SHARE = 0.12
+const MAX_GROUP_DEPTH = 4
+
+export const colorGroups = (scopes: string[]) => {
+  const total = scopes.length
+  const counts = Array.from({ length: MAX_GROUP_DEPTH }, () => new Map<string, number>())
+  const childMax = Array.from({ length: MAX_GROUP_DEPTH }, () => new Map<string, number>())
+  const childSeen = new Map<string, number>()
+  const paths = scopes.map(scope => scope.split('/').filter(Boolean))
+  for (const parts of paths) {
+    const limit = Math.min(parts.length, MAX_GROUP_DEPTH)
+    for (let depth = 1; depth <= limit; depth += 1) {
+      const prefix = parts.slice(0, depth).join('/') || '(root)'
+      const bucket = counts[depth - 1]
+      bucket.set(prefix, (bucket.get(prefix) ?? 0) + 1)
+      if (depth < limit) {
+        const parent = parts.slice(0, depth).join('/')
+        const key = `${parent}\u0000${parts[depth]}`
+        const seen = (childSeen.get(key) ?? 0) + 1
+        childSeen.set(key, seen)
+        const maxima = childMax[depth - 1]
+        maxima.set(parent, Math.max(maxima.get(parent) ?? 0, seen))
+      }
+    }
+  }
+  return paths.map(parts => {
+    let depth = 1
+    const limit = Math.min(parts.length, MAX_GROUP_DEPTH)
+    while (
+      depth < limit
+      && (counts[depth - 1].get(parts.slice(0, depth).join('/')) ?? 0) > total * MAX_GROUP_SHARE
+      && (childMax[depth - 1].get(parts.slice(0, depth).join('/')) ?? 0) >= 2
+    ) {
+      depth += 1
+    }
+    return parts.slice(0, depth).join('/') || '(root)'
+  })
+}
 
 const activityScope = (event: Activity) => {
   const { scope_kind: kind } = event.payload
   if (typeof kind !== 'string' || !kind) return null
   return kind === 'agent' ? 'Agent' : kind === 'token' ? 'Token' : 'Scope'
 }
-
-/** Stable, high-contrast colors keep a folder recognizable across view changes. */
-export const folderGroupColor = (folder: string) => folderPalette[stableHash(folder) % folderPalette.length]
 
 export const readableActivityType = (eventType: string) => eventType
   .replace(/[._-]+/g, ' ')
@@ -203,14 +275,16 @@ const applyView = (instance: Core, view: GraphView, layoutSeed?: string | number
     degree.set(edge.target, (degree.get(edge.target) ?? 0) + 1)
   }
   const existingIds = new Set(instance.nodes().map(node => String(node.id())))
-  const desiredNodes = view.clusters.map((cluster) => ({
+  const viewGroups = colorGroups(view.clusters.map(cluster => cluster.scope))
+  const folderTints = folderColorMap(viewGroups)
+  const desiredNodes = view.clusters.map((cluster, index) => ({
     data: {
       id: cluster.id,
       label: cluster.label,
       kind: cluster.kind,
       count: cluster.member_count,
       scope: cluster.scope,
-       color: folderGroupColor(topLevelFolder(cluster.scope)),
+       color: folderTints.get(viewGroups[index]),
        degree: degree.get(cluster.id) ?? 0,
        folder: topLevelFolder(cluster.scope),
        island: topLevelFolder(cluster.scope),
@@ -886,7 +960,27 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
 
   /* The activity stream is supplied oldest first. */
   const latestActivity = events.slice().reverse().find(event => event.event_type === 'memory_access')
-  const folderGroups = [...new Set((view?.clusters ?? []).map(cluster => topLevelFolder(cluster.scope)))].sort()
+  const colorGroupList = colorGroups((view?.clusters ?? []).map(cluster => cluster.scope))
+  const folderGroups = [...new Set(colorGroupList.map(group => group.split('/')[0]))].sort()
+  const folderTintMap = folderColorMap(colorGroupList)
+  /* Legend mirrors the node colours: top-level folders as headers, with
+     their split subfolders listed beneath when a folder was subdivided. */
+  const folderLegendEntries = folderGroups.flatMap(folder => {
+    const rows = colorGroupList
+      .filter(group => group === folder || group.startsWith(`${folder}/`))
+      .sort()
+    if (rows.length > 1) {
+      return [
+        { key: folder, label: folder, tint: undefined as string | undefined },
+        ...rows.map(row => ({
+          key: row,
+          label: row.slice(folder.length + 1),
+          tint: folderTintMap.get(row),
+        })),
+      ]
+    }
+    return [{ key: folder, label: folder, tint: folderTintMap.get(folder) }]
+  })
 
   return <Box className="atlas-workspace" component="section" aria-label="Memory chart workspace" sx={{ width: '100%', maxWidth: 'none', mx: 'auto' }}>
     {error && <Box sx={{ mb: 1, p: 1.5, borderRadius: 6, background: 'rgba(240, 128, 114, .1)', border: '1px solid rgba(240, 128, 114, .3)', color: '#f08072', fontSize: 13, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span>{error}</span><Button size="small" onClick={() => loadView(view?.level ?? 2, scope)} sx={{ color: '#f08072', fontSize: 12 }}>Retry</Button></Box>}
@@ -914,11 +1008,15 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
        <Box className="atlas-legend glass-panel">
          {folderColors && folderGroups.length > 0 && <>
            <Box className="legend-heading">FOLDERS</Box>
-           {folderGroups.map(folder => <Box className="legend-item" key={folder}>
-             <Box className="legend-dot" sx={{ background: folderGroupColor(folder), boxShadow: `0 0 5px ${folderGroupColor(folder)}` }} />
-             <span>{folder}</span>
-           </Box>)}
-           <Box sx={{ borderTop: '1px solid rgba(118,163,174,.15)', mt: .5, pt: .5 }} />
+           <Box sx={{ maxHeight: '32vh', overflowY: 'auto', pr: 0.5 }}>
+             {folderLegendEntries.map(entry => entry.tint
+               ? <Box className="legend-item" key={entry.key}>
+                 <Box className="legend-dot" sx={{ background: entry.tint, boxShadow: `0 0 5px ${entry.tint}` }} />
+                 <span>{entry.label}</span>
+               </Box>
+               : <Box className="legend-heading" key={entry.key} sx={{ opacity: 0.75, marginTop: entry.key === folderGroups[0] ? 0 : 0.75 }}>{entry.label}</Box>)}
+           </Box>
+           <Box sx={{ borderTop: '1px solid rgba(232,228,216,.14)', marginY: 1 }} />
          </>}
          <Box className="legend-item"><Box className="legend-dot read" /><span>read</span></Box>
         <Box className="legend-item"><Box className="legend-dot write" /><span>write</span></Box>
