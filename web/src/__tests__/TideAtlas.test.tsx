@@ -65,6 +65,10 @@ describe('TideAtlas controls and viewport', () => {
     const node = styles.find(rule => rule.selector === 'node')?.style
     const edge = styles.find(rule => rule.selector === 'edge')?.style
     expect(node?.['background-color']).toBe('data(color)')
+    expect(node?.['background-fill']).toBe('radial-gradient')
+    expect(typeof node?.['background-gradient-stop-colors']).toBe('function')
+    expect(node?.['background-gradient-stop-positions']).toEqual(['0%', '55%', '100%'])
+    expect(node?.['underlay-shape']).toBe('ellipse')
     expect(node?.['border-color']).toBe('data(rim)')
     expect(node?.['underlay-opacity']).toBe(0.22)
     expect(node?.['width']).toBe('mapData(degree, 0, 24, 11, 32)')

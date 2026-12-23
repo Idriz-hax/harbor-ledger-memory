@@ -93,7 +93,7 @@ export const OVERLAP_GAP = 3
 export function resolveOverlaps(
   points: { x: number; y: number }[],
   radii: number[],
-  iterations = 64,
+  iterations = 512,
   gap = OVERLAP_GAP,
 ) {
   if (points.length < 2) return points

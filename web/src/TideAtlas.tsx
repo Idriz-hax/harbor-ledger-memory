@@ -156,6 +156,16 @@ const shadeHex = (hex: string, factor: number) => {
   return `#${((channel(16) << 16) | (channel(8) << 8) | channel(0)).toString(16).padStart(6, '0')}`
 }
 const MONO_RIM = shadeHex(graphPalette.node, 0.62)
+/* Sphere shading: a radial gradient from a lightened centre to the dark rim
+   reads as a lit bead instead of a paper disc. */
+const lightenHex = (hex: string, amount: number) => {
+  const value = parseInt(hex.slice(1), 16)
+  const mix = (shift: number) => {
+    const channel = (value >> shift) & 255
+    return Math.round(channel + (255 - channel) * amount)
+  }
+  return `#${((mix(16) << 16) | (mix(8) << 8) | mix(0)).toString(16).padStart(6, '0')}`
+}
 
 /* Build Cytoscape stylesheet — Obsidian-style monochrome chart; node size tracks
    connection count, folder colours are an opt-in variant, and nodes carry
@@ -164,11 +174,22 @@ const computeStyles = (small = false, folderColors = false): StylesheetJson => [
   { selector: 'node', style: {
     label: '',
     'background-color': folderColors ? 'data(color)' : graphPalette.node,
+    'background-fill': 'radial-gradient',
+    /* The colour parser refuses data() tokens inside gradient stops, so the
+       stops ride as a function mapper: hex per element, parsed at render. */
+    'background-gradient-stop-colors': (ele: { data: (key: string) => unknown }) => {
+      const tint = folderColors ? String(ele.data('color') ?? graphPalette.node) : graphPalette.node
+      return [lightenHex(tint, 0.45), tint, shadeHex(tint, 0.62)]
+    },
+    'background-gradient-stop-positions': ['0%', '55%', '100%'],
     'border-color': folderColors ? 'data(rim)' : MONO_RIM,
     'border-width': '2',
     'underlay-color': folderColors ? 'data(color)' : graphPalette.node,
     'underlay-opacity': 0.22,
     'underlay-padding': 6,
+    /* cytoscape draws the underlay as a round-rectangle by default; the box
+       read as a square around every node. */
+    'underlay-shape': 'ellipse',
     width: small ? 'mapData(degree, 0, 24, 8, 24)' : 'mapData(degree, 0, 24, 11, 32)',
     height: small ? 'mapData(degree, 0, 24, 8, 24)' : 'mapData(degree, 0, 24, 11, 32)',
     shape: 'ellipse',
@@ -503,7 +524,9 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       /* Round the silhouette: collapse the outer tail toward the 90th-
          percentile radius before hand-placed positions are re-applied. */
       const compressed = compressRadii(instance.nodes().map(node => node.position()))
-      const radii = instance.nodes().map(node => 7 + (Math.min((node.data('degree') as number) ?? 0, 24) / 24) * 12)
+      /* Mirror the rendered disc: width mapData(0,24,11,32) halved plus the
+         2px border, so the collision target matches what the canvas draws. */
+      const radii = instance.nodes().map(node => 7.5 + (Math.min((node.data('degree') as number) ?? 0, 24) / 24) * 10.5)
       const separated = resolveOverlaps(compressed, radii)
       instance.nodes().forEach((node, index) => { node.position(separated[index]) })
       const pinned = loadPositionOverrides(generation)
