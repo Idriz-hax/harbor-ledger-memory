@@ -277,7 +277,6 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const topoRef = useRef<SVGSVGElement>(null)
   const [view, setView] = useState<GraphView | null>(null)
   const [selected, setSelected] = useState<GraphCluster | null>(null)
-  const [viewport, setViewport] = useState<ViewState>({ pan: { x: 0, y: 0 }, zoom: 0.8 })
   const [scope, setScope] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [fullScreen, setFullScreen] = useState(false)
@@ -290,7 +289,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const scanTimeoutRef = useRef<number | null>(null)
   const viewRef = useRef(view)
   const scopeRef = useRef(scope)
-  const viewportRef = useRef(viewport)
+  const viewportRef = useRef<ViewState>({ pan: { x: 0, y: 0 }, zoom: 0.8 })
   const fullscreenViewportRef = useRef<ViewState | null>(null)
   const fullscreenFrameRef = useRef<number | null>(null)
   const requestGenerationRef = useRef(0)
@@ -308,7 +307,6 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const lastEventId = useRef<number | null>(null)
   viewRef.current = view
   scopeRef.current = scope
-  viewportRef.current = viewport
   const small = useMediaQuery('(max-width:700px)')
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const reducedMotionRef = useRef(reducedMotion)
@@ -371,7 +369,6 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
      const zoom = typeof instance.zoom === 'function' ? instance.zoom() : 0.8
      const next = { pan: pan as { x: number; y: number }, zoom: zoom as number }
      viewportRef.current = next
-     setViewport(next)
      if (suppressViewportHandlingRef.current) {
        if (levelDebounceRef.current !== null) window.clearTimeout(levelDebounceRef.current)
        levelDebounceRef.current = null
@@ -437,6 +434,12 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       layout: { name: 'null' },
       minZoom: MIN_ZOOM,
       maxZoom: MAX_ZOOM,
+      /* Large-graph rendering: cap the backing store on high-DPI screens and
+         swap edges for a cached texture while panning, so thousands of links
+         stay smooth instead of redrawing every frame. */
+      pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+      hideEdgesOnViewport: true,
+      textureOnViewport: true,
       style: computeStyles(small, folderColors),
     })
     coreRef.current = instance
@@ -526,7 +529,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
         node.id(),
       )
       Object.entries(settled).forEach(([id, position]) => {
-        instance.nodes().filter(candidate => candidate.id() === id).forEach(candidate => { candidate.position(position) })
+        instance.getElementById(id).forEach(candidate => { candidate.position(position) })
       })
       restingPositionsRef.current = { ...restingPositionsRef.current, ...settled }
       Object.entries(settled).forEach(([id, position]) => savePositionOverride(generation, id, position))
@@ -803,9 +806,6 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   /* The activity stream is supplied oldest first. */
   const latestActivity = events.slice().reverse().find(event => event.event_type === 'memory_access')
   const folderGroups = [...new Set((view?.clusters ?? []).map(cluster => topLevelFolder(cluster.scope)))].sort()
-
-  const toScreenX = (x: number) => x * viewport.zoom + viewport.pan.x
-  const toScreenY = (y: number) => y * viewport.zoom + viewport.pan.y
 
   return <Box className="atlas-workspace" component="section" aria-label="Memory chart workspace" sx={{ width: '100%', maxWidth: 'none', mx: 'auto' }}>
     {error && <Box sx={{ mb: 1, p: 1.5, borderRadius: 6, background: 'rgba(240, 128, 114, .1)', border: '1px solid rgba(240, 128, 114, .3)', color: '#f08072', fontSize: 13, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span>{error}</span><Button size="small" onClick={() => loadView(view?.level ?? 2, scope)} sx={{ color: '#f08072', fontSize: 12 }}>Retry</Button></Box>}
