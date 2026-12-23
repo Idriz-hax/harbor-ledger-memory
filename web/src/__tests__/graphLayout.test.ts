@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fcoseOptions, scatterPosition, scatterSpread, shouldRefine, REFINE_MAX_NODES } from '../graphLayout'
+import { compressRadii, fcoseOptions, scatterPosition, scatterSpread, shouldRefine, REFINE_MAX_NODES } from '../graphLayout'
 
 describe('organic refinement gate', () => {
   it('skips graphs with fewer than two nodes', () => {
@@ -60,5 +60,73 @@ describe('fcose options', () => {
     const options = fcoseOptions(() => { fired = true })
     options.stop?.()
     expect(fired).toBe(true)
+  })
+})
+
+describe('radial compression', () => {
+  const radius = (p: { x: number; y: number }) => Math.hypot(p.x, p.y)
+
+  it('leaves tiny graphs untouched', () => {
+    expect(compressRadii([])).toEqual([])
+    const single = [{ x: 10, y: 20 }]
+    expect(compressRadii(single)).toEqual(single)
+  })
+
+  it('keeps every point inside the boundary radius exactly where it is', () => {
+    /* Contract: the 90th-percentile radius is the freeze line — points
+       inside it never move, points outside are pulled toward it. */
+    const pts = Array.from({ length: 200 }, (_, i) => scatterPosition(`note-${i}.md`, 'level-2', 900))
+    const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length
+    const cy = pts.reduce((s, p) => s + p.y, 0) / pts.length
+    const radii = pts.map(p => Math.hypot(p.x - cx, p.y - cy)).sort((a, b) => a - b)
+    const boundary = radii[Math.floor(0.9 * (radii.length - 1))]
+    const compressed = compressRadii(pts)
+    let moved = 0
+    pts.forEach((p, i) => {
+      const r = Math.hypot(p.x - cx, p.y - cy)
+      if (r <= boundary) {
+        expect(compressed[i]).toEqual(p)
+      } else {
+        moved += 1
+        const nr = Math.hypot(compressed[i].x - cx, compressed[i].y - cy)
+        expect(nr).toBeLessThan(r)
+        expect(nr).toBeGreaterThanOrEqual(boundary - 1e-9)
+      }
+    })
+    expect(moved).toBeGreaterThan(0)
+  })
+
+  it('pulls a far outlier back without flipping its direction', () => {
+    const ring = Array.from({ length: 19 }, (_, i) => {
+      const angle = (i / 19) * Math.PI * 2
+      return { x: Math.cos(angle) * 50, y: Math.sin(angle) * 50 }
+    })
+    const compressed = compressRadii([...ring, { x: 900, y: 0 }])
+    const cx = compressed.reduce((s, p) => s + p.x, 0) / compressed.length
+    const cy = compressed.reduce((s, p) => s + p.y, 0) / compressed.length
+    const r = Math.hypot(compressed[19].x - cx, compressed[19].y - cy)
+    expect(r).toBeLessThan(855)
+    expect(r).toBeGreaterThan(50)
+    /* Direction is preserved — the outlier stays on the far side. */
+    const angle = Math.atan2(compressed[19].y - cy, compressed[19].x - cx)
+    expect(Math.abs(angle)).toBeLessThan(0.3)
+  })
+
+  it('rounds a cloud with a long tail (R90/Rmax improves)', () => {
+    const pts = Array.from({ length: 200 }, (_, i) => {
+      const angle = (i / 200) * Math.PI * 2
+      const r = 100 + (i % 7) * 10 + (i > 180 ? (i - 180) * 60 : 0)
+      return { x: Math.cos(angle) * r, y: Math.sin(angle) * r }
+    })
+    const round = (points: { x: number; y: number }[]) => {
+      const dists = points.map(radius).sort((a, b) => a - b)
+      return dists[Math.floor(0.9 * (dists.length - 1))] / dists[dists.length - 1]
+    }
+    expect(round(compressRadii(pts))).toBeGreaterThan(round(pts))
+  })
+
+  it('is deterministic', () => {
+    const pts = Array.from({ length: 50 }, (_, i) => ({ x: i * 13, y: i * -7 }))
+    expect(compressRadii(pts)).toEqual(compressRadii(pts))
   })
 })

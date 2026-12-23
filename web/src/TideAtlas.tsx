@@ -7,7 +7,7 @@ import { api, type Activity } from './main'
 import { activityColors, graphPalette, type ActivityKind } from './appTheme'
 import { MAX_ZOOM, MIN_ZOOM, viewLevelForZoom, type GraphView, type GraphCluster } from './graphView'
 import { buildCoastalPlacement, clearPositionOverrides, isIndexPath, loadPositionOverrides, savePositionOverride, settleOneHop, type Island } from './coastalLayout'
-import { fcoseOptions, scatterPosition, scatterSpread, shouldRefine } from './graphLayout'
+import { compressRadii, fcoseOptions, scatterPosition, scatterSpread, shouldRefine } from './graphLayout'
 import { LiveTraversalController, type LiveTraversalEvent } from './liveTraversal'
 import { useToast } from './ToastProvider'
 
@@ -425,6 +425,10 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       arrangedNodesRef.current.add(id)
     })
     const layout = instance.layout(fcoseOptions(() => {
+      /* Round the silhouette: collapse the outer tail toward the 90th-
+         percentile radius before hand-placed positions are re-applied. */
+      const compressed = compressRadii(instance.nodes().map(node => node.position()))
+      instance.nodes().forEach((node, index) => { node.position(compressed[index]) })
       const pinned = loadPositionOverrides(generation)
       Object.entries(pinned).forEach(([id, position]) => {
         instance.getElementById(id).forEach(node => { node.position(position) })

@@ -16,8 +16,10 @@ const fnv1a = (text: string) => {
 }
 
 /* Initial spread only needs to be big enough that nothing starts on top
-   of anything else; fcose settles everything at its own ideal distances. */
-export const scatterSpread = (nodeCount: number) => Math.sqrt(nodeCount) * 90
+   of anything else; fcose settles everything at its own ideal distances.
+   Kept proportionate to the tight layout so the starting disc matches
+   the compact circular arrangement the simulation settles into. */
+export const scatterSpread = (nodeCount: number) => Math.sqrt(nodeCount) * 60
 
 /* Deterministic organic scatter: every node receives a pseudo-random point
    inside a disc of the given spread, but the same (id, seed) always lands
@@ -55,20 +57,45 @@ export type AtlasLayoutOptions = {
   stop?: () => void
 }
 
-/* From a scattered start, tight repulsion plus a strong edge spring pulls
-   connected notes into dense clumps while gravity keeps the whole graph a
-   round, compact mass — close together, still organic. The stop callback
-   re-applies hand-placed positions and recomputes island outlines. */
+/* fcose's own gravity only acts on disconnected graphs, and the vault is
+   one component, so the circular outline cannot come from gravity. This
+   post-settle pass does it instead: everything beyond the 90th-percentile
+   radius is pulled back to `factor` of its excess, so the tail collapses
+   toward the boundary and the graph reads as a round mass while keeping
+   its organic irregularity. Deterministic, O(n), no topology distortion
+   inside the 90% core. */
+export const RADIAL_COMPRESSION = 0.08
+
+export function compressRadii(points: { x: number; y: number }[], factor = RADIAL_COMPRESSION) {
+  if (points.length < 2) return points
+  const cx = points.reduce((sum, p) => sum + p.x, 0) / points.length
+  const cy = points.reduce((sum, p) => sum + p.y, 0) / points.length
+  const radii = points.map(p => Math.hypot(p.x - cx, p.y - cy)).sort((a, b) => a - b)
+  const boundary = radii[Math.floor(0.9 * (radii.length - 1))]
+  return points.map(p => {
+    const dx = p.x - cx
+    const dy = p.y - cy
+    const r = Math.hypot(dx, dy)
+    if (r <= boundary) return p
+    const scale = (boundary + (r - boundary) * factor) / r
+    return { x: cx + dx * scale, y: cy + dy * scale }
+  })
+}
+
+/* Tight springs plus low repulsion pack connected notes into a dense knot;
+   compressRadii then rounds the outer tail into a circular silhouette —
+   close together, circular, still organic. The stop callback applies the
+   compression, re-applies hand-placed positions and recomputes islands. */
 export const fcoseOptions = (stop?: () => void): AtlasLayoutOptions => ({
   name: 'fcose',
   quality: 'default',
   randomize: false,
   animate: false,
-  nodeRepulsion: 3400,
-  idealEdgeLength: 64,
-  edgeElasticity: 0.5,
-  gravity: 0.5,
+  nodeRepulsion: 1800,
+  idealEdgeLength: 40,
+  edgeElasticity: 0.9,
+  gravity: 1,
   numIter: 1100,
-  nodeOverlap: 24,
+  nodeOverlap: 12,
   stop,
 })
