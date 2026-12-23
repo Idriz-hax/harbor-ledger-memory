@@ -55,20 +55,18 @@ export type AtlasLayoutOptions = {
   stop?: () => void
 }
 
-/* From a scattered start, moderate repulsion plus a real edge spring lets
-   connected notes pull into tight clusters while disconnected ones drift
-   to the fringe under gravity — the Obsidian shape. Gravity is set high
-   enough that the settled graph keeps a round, circular silhouette
-   instead of sprawling. The stop callback re-applies hand-placed
-   positions and recomputes island outlines. */
+/* From a scattered start, tight repulsion plus a strong edge spring pulls
+   connected notes into dense clumps while gravity keeps the whole graph a
+   round, compact mass — close together, still organic. The stop callback
+   re-applies hand-placed positions and recomputes island outlines. */
 export const fcoseOptions = (stop?: () => void): AtlasLayoutOptions => ({
   name: 'fcose',
   quality: 'default',
   randomize: false,
   animate: false,
-  nodeRepulsion: 5200,
-  idealEdgeLength: 92,
-  edgeElasticity: 0.42,
+  nodeRepulsion: 3400,
+  idealEdgeLength: 64,
+  edgeElasticity: 0.5,
   gravity: 0.5,
   numIter: 1100,
   nodeOverlap: 24,
