@@ -4,7 +4,11 @@ import '@testing-library/jest-dom/vitest'
 import { createMockCore, cytoscapeMock } from './cytoscape-mock'
 
 vi.mock('cytoscape', () => ({
-  default: (options: { elements?: Array<{ data: Record<string, unknown> }> }) => createMockCore(options),
+  default: Object.assign(
+    (options: { elements?: Array<{ data: Record<string, unknown> }> }) => createMockCore(options),
+    /* cytoscape.use registers extensions (e.g. fcose); the mock core ignores them. */
+    { use: () => undefined },
+  ),
 }))
 
 /* Node 22+ exposes a native `localStorage` global as a getter-only accessor that

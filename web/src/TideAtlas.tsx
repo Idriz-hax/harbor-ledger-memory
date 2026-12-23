@@ -1,13 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import cytoscape, { Core, StylesheetJson } from 'cytoscape'
+import fcose from 'cytoscape-fcose'
 import { Box, Button, Drawer, IconButton, Paper, Stack, Tooltip, Typography, useMediaQuery } from '@mui/material'
 import { Add, CenterFocusStrong, Close, Fullscreen, Palette, PaletteOutlined, Remove, Refresh, Shuffle } from '@mui/icons-material'
 import { api, type Activity } from './main'
 import { activityColors, graphPalette, type ActivityKind } from './appTheme'
 import { MAX_ZOOM, MIN_ZOOM, viewLevelForZoom, type GraphView, type GraphCluster } from './graphView'
 import { buildCoastalPlacement, clearPositionOverrides, isIndexPath, loadPositionOverrides, savePositionOverride, settleOneHop, type Island } from './coastalLayout'
+import { fcoseOptions, shouldRefine } from './graphLayout'
 import { LiveTraversalController, type LiveTraversalEvent } from './liveTraversal'
 import { useToast } from './ToastProvider'
+
+/* fcose refines the coastal placement into organic clusters (see graphLayout). */
+cytoscape.use(fcose)
 
 type ViewState = { pan: { x: number; y: number }; zoom: number }
 
@@ -387,6 +392,29 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     }, 400)
   }, [loadView])
 
+  /* Organic refinement: the coastal placement is geometry; fcose turns link
+     density into clusters (see graphLayout). Runs a frame after the view
+     lands so the chart is interactive immediately, and only for graphs fcose
+     can settle on the main thread. Hand-placed (dragged) positions outrank
+     the simulation and are snapped back when the pass finishes. */
+  const runRefinement = useCallback((instance: Core, currentView: GraphView) => {
+    if (!shouldRefine(currentView.clusters.length)) return
+    const generation = currentView.generation ?? `${currentView.level}:${currentView.scope ?? 'vault'}`
+    const layout = instance.layout(fcoseOptions(() => {
+      const pinned = loadPositionOverrides(generation)
+      Object.entries(pinned).forEach(([id, position]) => {
+        instance.getElementById(id).forEach(node => { node.position(position) })
+      })
+      const refined = buildCoastalPlacement(
+        currentView.clusters.map(cluster => ({ id: cluster.id, scope: cluster.scope, kind: cluster.kind })),
+        currentView.edges,
+        pinned,
+      )
+      setIslands(islandsFromFinalPositions(instance, refined.islands))
+    }))
+    layout.run()
+  }, [])
+
   useEffect(() => {
     const chart = chartContainer.current
     if (!chart || typeof document === 'undefined') return
@@ -613,7 +641,13 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     setIslands(placement.islands)
     restingPositionsRef.current = { ...restingPositionsRef.current, ...placement.positions }
     initialWholeVaultLayoutRef.current = true
-  }, [view])
+    /* Refine off the first paint: geometry lands first, organic clusters a
+       frame later. Cleared if the view is replaced before the pass runs. */
+    const refineTimer = window.setTimeout(() => {
+      if (coreRef.current === instance) runRefinement(instance, view)
+    }, 0)
+    return () => window.clearTimeout(refineTimer)
+  }, [view, runRefinement])
 
   /* Trace only the target and its directly connected route. No layout or viewport
      work happens here: activity is a visual signal layered over stable positions. */
@@ -763,6 +797,9 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     restingPositionsRef.current = { ...restingPositionsRef.current, ...placement.positions }
     setIslands(islandsFromFinalPositions(instance, placement.islands))
     setLayoutRevision(revision => revision + 1)
+    /* A fresh seed is only half of Rearrange: fcose re-clusters from it so the
+       result is a new organic arrangement, not the same geometry shuffled. */
+    runRefinement(instance, currentView)
     notify({ message: 'Chart layout rearranged', severity: 'success' })
   }
   const resetChartLayout = () => {

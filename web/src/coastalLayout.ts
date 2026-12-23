@@ -121,7 +121,7 @@ export const buildCoastalPlacement = (
 /* Bump this namespace when the generated coastline changes. Old manual
  * positions are intentionally left in storage, but must not override a new
  * layout revision. Future drags continue to persist under the current key. */
-export const POSITION_LAYOUT_VERSION = 'layout-v2'
+export const POSITION_LAYOUT_VERSION = 'layout-v3'
 const storageKey = (generation: string) => `hlm:tide-atlas:positions:${POSITION_LAYOUT_VERSION}:${generation}`
 
 export const loadPositionOverrides = (generation: string): Record<string, AtlasPoint> =>

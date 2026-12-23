@@ -227,7 +227,11 @@ describe('TideAtlas controls and viewport', () => {
     expect(cytoscapeMock.fitCalls).toBe(1)
     expect(cytoscapeMock.centerCalls).toBe(0)
     expect(cytoscapeMock.zoomCalls).toHaveLength(0)
-    expect(cytoscapeMock.layoutCalls).toHaveLength(0)
+    /* The only layout is the organic fcose refinement seeded from the coastal
+       placement — no randomising global layout runs on load. */
+    expect(cytoscapeMock.layoutCalls).toHaveLength(1)
+    expect(cytoscapeMock.layoutCalls[0].name).toBe('fcose')
+    expect(cytoscapeMock.layoutCalls[0].randomize).toBe(false)
     await new Promise(resolve => setTimeout(resolve, 450))
     expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/api/v1/graph/view'))).toHaveLength(1)
   })
@@ -383,11 +387,15 @@ describe('TideAtlas controls and viewport', () => {
     cancelFrame.mockRestore()
   })
 
-  it('does not run a global layout on load', async () => {
+  it('runs only the organic refinement pass on load, never a randomising layout', async () => {
     mockAtlas([view(2, null, [cluster('harbor', 'AI'), cluster('second', 'Projects')])])
     render(<TideAtlas events={[]} />)
     await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('harbor'))
-    expect(cytoscapeMock.layoutCalls).toHaveLength(0)
+    /* The coastal placement stays pure geometry; the single layout call is the
+       fcose refinement seeded from it. */
+    expect(cytoscapeMock.layoutCalls).toHaveLength(1)
+    expect(cytoscapeMock.layoutCalls[0].name).toBe('fcose')
+    expect(cytoscapeMock.layoutCalls[0].randomize).toBe(false)
   })
 
   it('loads every graph page instead of dropping the cursor remainder', async () => {
@@ -641,6 +649,20 @@ describe('TideAtlas controls and viewport', () => {
     mockAtlas([view(2, null)])
     render(<TideAtlas events={[]} />)
     await waitFor(() => expect(cytoscapeMock.positionFor('harbor')).toEqual({ x: 48, y: -24 }))
+  })
+
+  it('snaps hand-placed nodes back over the refined layout', async () => {
+    localStorage.clear()
+    mockAtlas([view(2, null, [cluster('harbor', 'AI'), cluster('second', 'Projects')])])
+    render(<TideAtlas events={[]} />)
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('harbor'))
+    const node = cytoscapeMock.node('harbor')
+    emitMockEvent('grab', { target: node })
+    node.position({ x: 48, y: -24 })
+    emitMockEvent('dragfree', { target: node })
+    /* The refinement pass finished: dragged positions outrank the simulation. */
+    cytoscapeMock.runLastLayoutStop()
+    expect(cytoscapeMock.positionFor('harbor')).toEqual({ x: 48, y: -24 })
   })
 
   it('ignores positions from the previous layout storage version', async () => {
