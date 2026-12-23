@@ -28,16 +28,21 @@ describe('organic scatter', () => {
     expect(seeded).not.toEqual(rearranged)
   })
 
-  it('spreads deterministically across the whole box', () => {
+  it('spreads deterministically across the disc', () => {
     const spread = scatterSpread(1600)
     const points = Array.from({ length: 400 }, (_, index) => scatterPosition(`note-${index}.md`, 'level-2', spread))
     points.forEach(point => {
-      expect(Math.abs(point.x)).toBeLessThanOrEqual(spread / 2)
-      expect(Math.abs(point.y)).toBeLessThanOrEqual(spread / 2)
+      /* Disc semantics: every point sits within the radius, and the
+         sqrt-radius keeps density even rather than piling at the centre. */
+      expect(Math.hypot(point.x, point.y)).toBeLessThanOrEqual(spread / 2 + 1e-9)
     })
     expect(new Set(points.map(point => `${point.x},${point.y}`)).size).toBeGreaterThan(380)
     expect(points.some(point => point.x < 0 && point.y < 0)).toBe(true)
     expect(points.some(point => point.x > 0 && point.y > 0)).toBe(true)
+    const inner = points.filter(point => Math.hypot(point.x, point.y) < spread / 4).length
+    const outer = points.filter(point => Math.hypot(point.x, point.y) >= spread / 4).length
+    expect(inner).toBeGreaterThan(0)
+    expect(outer).toBeGreaterThan(0)
   })
 })
 
