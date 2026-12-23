@@ -14,8 +14,12 @@ const sunflowerAngle = Math.PI * (3 - Math.sqrt(5))
 /** Index-ness is a path concern, not a backend kind label. */
 export const isIndexPath = (scope: string) => /(^|\/)index\.md$/i.test(scope)
 
-export const nodeRadius = (node: AtlasNode, linked: boolean) =>
-  linked ? 70 + unit(`${node.id}:coast`) * 34 : 166 + unit(`${node.id}:water`) * 48
+/* Degree widens a hub's field so heavily linked notes keep breathing room,
+   tracking the degree-scaled node sizes drawn by the chart stylesheet. */
+export const nodeRadius = (node: AtlasNode, degree: number) => {
+  const linked = degree > 0
+  return (linked ? 70 : 166) + unit(`${node.id}:${linked ? 'coast' : 'water'}`) * (linked ? 34 : 48) + Math.min(degree, 24) * 2.4
+}
 
 export const buildCoastalPlacement = (
   nodes: AtlasNode[],
@@ -48,7 +52,7 @@ export const buildCoastalPlacement = (
     const nodeIds = (groups.get(key) ?? []).map(node => node.id).sort()
     const fieldRadius = Math.max(...nodeIds.map(nodeId => {
       const node = groups.get(key)!.find(candidate => candidate.id === nodeId)!
-      return nodeRadius(node, (degree.get(nodeId) ?? 0) > 0)
+      return nodeRadius(node, degree.get(nodeId) ?? 0)
     }), 0)
     const radialStep = nodeIds.length < 2
       ? 0

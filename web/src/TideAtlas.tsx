@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import cytoscape, { Core, StylesheetJson } from 'cytoscape'
 import { Box, Button, Drawer, IconButton, Paper, Stack, Tooltip, Typography, useMediaQuery } from '@mui/material'
-import { Add, CenterFocusStrong, Close, Fullscreen, Remove, Refresh, Shuffle } from '@mui/icons-material'
+import { Add, CenterFocusStrong, Close, Fullscreen, Palette, PaletteOutlined, Remove, Refresh, Shuffle } from '@mui/icons-material'
 import { api, type Activity } from './main'
-import { activityColors, type ActivityKind } from './appTheme'
+import { activityColors, graphPalette, type ActivityKind } from './appTheme'
 import { MAX_ZOOM, MIN_ZOOM, viewLevelForZoom, type GraphView, type GraphCluster } from './graphView'
 import { buildCoastalPlacement, clearPositionOverrides, isIndexPath, loadPositionOverrides, savePositionOverride, settleOneHop, type Island } from './coastalLayout'
 import { LiveTraversalController, type LiveTraversalEvent } from './liveTraversal'
@@ -23,6 +23,13 @@ const eventToKind = (eventType: string, action?: unknown): ActivityKind => {
 }
 
 const folderPalette = ['#7897a8', '#718ca6', '#9a879f', '#bd795f', '#bf9a68', '#6d9aa0', '#a47882', '#91a07a'] as const
+
+/* Node colouring is a preference, not a default: the Obsidian-style monochrome
+   chart ships first, folder colours are opt-in and persisted per browser. */
+const FOLDER_COLOR_KEY = 'hlm:tide-atlas:folder-colors'
+const readFolderColorsPreference = () => {
+  try { return window.localStorage.getItem(FOLDER_COLOR_KEY) === '1' } catch { return false }
+}
 
 export const topLevelFolder = (scope: string) => scope.split('/').filter(Boolean)[0] || '(root)'
 
@@ -62,18 +69,19 @@ export const relativeActivityTime = (createdAt: string, now = Date.now()) => {
   return `${days}d ago`
 }
 
-/* Build Cytoscape stylesheet — nautical dark theme with distinct node shapes. */
-const computeStyles = (small = false): StylesheetJson => [
+/* Build Cytoscape stylesheet — Obsidian-style monochrome chart; node size tracks
+   connection count and folder colours are an opt-in variant. */
+const computeStyles = (small = false, folderColors = false): StylesheetJson => [
   { selector: 'node', style: {
     label: 'data(label)',
-    'background-color': 'data(color)',
-    'border-color': 'data(color)',
+    'background-color': folderColors ? 'data(color)' : graphPalette.node,
+    'border-color': folderColors ? 'data(color)' : graphPalette.node,
     'border-width': '1.5',
-    color: '#e6e5dc',
+    color: folderColors ? '#e6e5dc' : graphPalette.nodeLabel,
     'font-family': '"IBM Plex Sans", sans-serif',
     'font-size': small ? '16' : '9',
-    width: '14',
-    height: '14',
+    width: small ? 'mapData(degree, 0, 24, 8, 24)' : 'mapData(degree, 0, 24, 11, 32)',
+    height: small ? 'mapData(degree, 0, 24, 8, 24)' : 'mapData(degree, 0, 24, 11, 32)',
     shape: 'ellipse',
     'text-valign': 'bottom',
     'text-margin-y': 5,
@@ -109,9 +117,9 @@ const computeStyles = (small = false): StylesheetJson => [
     'border-width': '2.5',
   }},
   { selector: 'edge', style: {
-    'line-color': 'rgba(144, 164, 181, 0.34)',
+    'line-color': graphPalette.edge,
     width: '1',
-    opacity: 0.4,
+    opacity: graphPalette.edgeOpacity,
     'curve-style': 'straight',
     'line-style': 'solid',
   }},
@@ -184,6 +192,11 @@ const applyView = (instance: Core, view: GraphView, layoutSeed?: string | number
     loadPositionOverrides(generation),
     layoutSeed,
   )
+  const degree = new Map<string, number>()
+  for (const edge of view.edges) {
+    degree.set(edge.source, (degree.get(edge.source) ?? 0) + 1)
+    degree.set(edge.target, (degree.get(edge.target) ?? 0) + 1)
+  }
   const existingIds = new Set(instance.nodes().map(node => String(node.id())))
   const desiredNodes = view.clusters.map((cluster) => ({
     data: {
@@ -193,6 +206,7 @@ const applyView = (instance: Core, view: GraphView, layoutSeed?: string | number
       count: cluster.member_count,
       scope: cluster.scope,
        color: folderGroupColor(topLevelFolder(cluster.scope)),
+       degree: degree.get(cluster.id) ?? 0,
        folder: topLevelFolder(cluster.scope),
        island: topLevelFolder(cluster.scope),
     },
@@ -271,6 +285,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const [traversalError, setTraversalError] = useState(false)
   const [islands, setIslands] = useState<Island[]>([])
   const [layoutRevision, setLayoutRevision] = useState(0)
+  const [folderColors, setFolderColors] = useState(readFolderColorsPreference)
   const mountedRef = useRef(true)
   const scanTimeoutRef = useRef<number | null>(null)
   const viewRef = useRef(view)
@@ -422,7 +437,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       layout: { name: 'null' },
       minZoom: MIN_ZOOM,
       maxZoom: MAX_ZOOM,
-      style: computeStyles(small),
+      style: computeStyles(small, folderColors),
     })
     coreRef.current = instance
     const traversalController = new LiveTraversalController(instance, {
@@ -552,7 +567,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
 
   useEffect(() => { traversalControllerRef.current?.setReducedMotion(reducedMotion) }, [reducedMotion])
 
-  useEffect(() => { coreRef.current?.style(computeStyles(small)) }, [small])
+  useEffect(() => { coreRef.current?.style(computeStyles(small, folderColors)) }, [small, folderColors])
 
   useEffect(() => {
     if (!reducedMotion) return
@@ -765,6 +780,11 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     suppressViewportHandlingRef.current = false
     notify({ message: 'Chart layout reset', severity: 'success' })
   }
+  const toggleFolderColors = () => {
+    const next = !folderColors
+    setFolderColors(next)
+    try { window.localStorage.setItem(FOLDER_COLOR_KEY, next ? '1' : '0') } catch { /* storage unavailable */ }
+  }
   const toggleFullscreen = async () => {
     const chart = chartContainer.current
     if (!chart || typeof document === 'undefined') return
@@ -802,6 +822,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
           <Tooltip title="Zoom out"><IconButton aria-label="Zoom out" onClick={() => zoomBy(.8)} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><Remove sx={{ fontSize: 16 }} /></IconButton></Tooltip>
           <Tooltip title="Rearrange layout"><IconButton aria-label="Rearrange layout" onClick={rearrangeChart} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><Shuffle sx={{ fontSize: 16 }} /></IconButton></Tooltip>
           <Tooltip title="Reset view"><IconButton aria-label="Reset view" onClick={resetChartLayout} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><CenterFocusStrong sx={{ fontSize: 16 }} /></IconButton></Tooltip>
+          <Tooltip title={folderColors ? 'Node colours: folders — switch to monochrome' : 'Node colours: monochrome — switch to folders'}><IconButton aria-label="Toggle node colours between monochrome and folders" aria-pressed={folderColors} onClick={toggleFolderColors} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}>{folderColors ? <Palette sx={{ fontSize: 16 }} /> : <PaletteOutlined sx={{ fontSize: 16 }} />}</IconButton></Tooltip>
           {!publicGraphOnly && <Tooltip title={scanning ? 'Rescan in progress' : 'Rescan'}><span><IconButton aria-label="Rescan" aria-busy={scanning} disabled={scanning} onClick={() => void handleRescan()} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}><Refresh sx={{ fontSize: 16 }} /></IconButton></span></Tooltip>}
           <Tooltip title={fullScreen ? 'Exit fullscreen' : 'Enter fullscreen'}><IconButton aria-label={fullScreen ? 'Exit fullscreen' : 'Enter fullscreen'} onClick={toggleFullscreen} sx={{ color: 'rgba(233, 243, 242, .7)', border: 1, borderColor: 'rgba(118, 163, 174, .25)', borderRadius: 1, background: 'rgba(10, 16, 22, .6)', backdropFilter: 'blur(6px)', '&:hover': { borderColor: 'rgba(230, 191, 105, .4)', background: 'rgba(230, 191, 105, .08)' } }}>{fullScreen ? <Close sx={{ fontSize: 16 }} /> : <Fullscreen sx={{ fontSize: 16 }} />}</IconButton></Tooltip>
       </Stack>
@@ -810,7 +831,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       <Box className="atlas-bottom-dock">
       {/* Legend — bottom-left */}
        <Box className="atlas-legend glass-panel">
-         {folderGroups.length > 0 && <>
+         {folderColors && folderGroups.length > 0 && <>
            <Box className="legend-heading">FOLDERS</Box>
            {folderGroups.map(folder => <Box className="legend-item" key={folder}>
              <Box className="legend-dot" sx={{ background: folderGroupColor(folder), boxShadow: `0 0 5px ${folderGroupColor(folder)}` }} />

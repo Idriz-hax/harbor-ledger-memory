@@ -312,15 +312,7 @@ textarea:focus-visible {
 .tide-atlas,
 .graph-card {
   isolation: isolate;
-  background-color: #0d1918 !important;
-  background-image:
-    linear-gradient(#30413a33 1px, transparent 1px),
-    linear-gradient(90deg, #30413a33 1px, transparent 1px),
-    radial-gradient(ellipse at 52% 44%, #192e29 0%, #0d1918 60%) !important;
-  background-size:
-    48px 48px,
-    48px 48px,
-    auto !important;
+  background-color: #161616 !important;
   border: 1px solid #39534a !important;
   border-radius: 12px !important;
   box-shadow:
@@ -1234,7 +1226,7 @@ button:disabled,
 .atlas-bottom-dock { position: absolute; z-index: 4; left: 16px; bottom: 16px; display: flex; align-items: end; gap: 12px; max-width: calc(100% - 32px); }
 .atlas-bottom-dock .atlas-legend, .atlas-bottom-dock .activity-queue { position: static; flex: 0 1 auto; width: auto; max-width: min(42vw, 300px); }
 .atlas-bottom-dock .activity-queue { min-width: 190px; }
-.tide-atlas { background: #121a24 !important; background-image: linear-gradient(#43526522 1px, transparent 1px), linear-gradient(90deg, #43526522 1px, transparent 1px), #121a24 !important; background-size: 48px 48px, 48px 48px, auto !important; border-color: #435265 !important; }
+.tide-atlas { background: #161616 !important; border-color: #435265 !important; }
 .atlas-controls, .atlas-readout, .atlas-legend, .activity-queue, .atlas-feature-browser,
 .app-primary-nav, .utility-action-bar { background: #1c2835ee !important; border-color: #435265 !important; color: #eee9df; }
 .app-primary-nav .app-nav-link { color: #b0bac5; }

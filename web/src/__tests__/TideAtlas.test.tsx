@@ -59,6 +59,47 @@ describe('TideAtlas controls and viewport', () => {
     expect(pulse).toMatchObject({ 'underlay-padding': 28, 'underlay-opacity': 1 })
     expect(styles.flatMap(rule => Object.keys(rule.style)).some(property => property.startsWith('shadow-'))).toBe(false)
   })
+  it('defaults to the monochrome Obsidian chart palette', () => {
+    mockAtlas([view(2, null)])
+    render(<TideAtlas events={[]} />)
+    const styles = (cytoscapeMock.current as unknown as { styleList: Array<{ selector: string; style: Record<string, unknown> }> }).styleList
+    const node = styles.find(rule => rule.selector === 'node')?.style
+    const edge = styles.find(rule => rule.selector === 'edge')?.style
+    expect(node?.['background-color']).toBe('#a0a0a0')
+    expect(node?.['border-color']).toBe('#a0a0a0')
+    expect(node?.['width']).toBe('mapData(degree, 0, 24, 11, 32)')
+    expect(node?.['color']).toBe('#ababab')
+    expect(edge?.['line-color']).toBe('#444444')
+    expect(edge?.['opacity']).toBe(0.4)
+  })
+  it('sizes nodes from connection count', async () => {
+    mockAtlas([{ level: 2, scope: null, generation: 'level-2', clusters: [cluster('one', 'AI'), cluster('two', 'AI'), cluster('three', 'AI')], edges: [
+      { id: 'e1', source: 'one', target: 'two', weight: 1, edge_type: 'link' },
+      { id: 'e2', source: 'one', target: 'three', weight: 1, edge_type: 'link' },
+    ] }])
+    render(<TideAtlas events={[]} />)
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('one'))
+    expect(cytoscapeMock.node('one').data('degree')).toBe(2)
+    expect(cytoscapeMock.node('two').data('degree')).toBe(1)
+    expect(cytoscapeMock.node('three').data('degree')).toBe(1)
+  })
+  it('toggles folder node colours without rebuilding the core', async () => {
+    mockAtlas([view(2, null)])
+    render(<TideAtlas events={[]} />)
+    const name = 'Toggle node colours between monochrome and folders'
+    const nodeStyle = () => {
+      const styles = (cytoscapeMock.current as unknown as { styleList: Array<{ selector: string; style: Record<string, unknown> }> }).styleList
+      return styles.find(rule => rule.selector === 'node')?.style
+    }
+    await userEvent.click(screen.getByRole('button', { name }))
+    await waitFor(() => expect(nodeStyle()?.['background-color']).toBe('data(color)'))
+    expect(cytoscapeMock.createCalls).toBe(1)
+    expect(window.localStorage.getItem('hlm:tide-atlas:folder-colors')).toBe('1')
+    await userEvent.click(screen.getByRole('button', { name }))
+    await waitFor(() => expect(nodeStyle()?.['background-color']).toBe('#a0a0a0'))
+    expect(window.localStorage.getItem('hlm:tide-atlas:folder-colors')).toBe('0')
+    expect(cytoscapeMock.createCalls).toBe(1)
+  })
   it('uses larger node labels on mobile without rebuilding the graph', async () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width:700px)', media: query, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() }))
     mockAtlas([view(2, null)])

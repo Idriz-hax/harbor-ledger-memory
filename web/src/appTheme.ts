@@ -5,6 +5,16 @@ export const activityColors = { read: '#8cb6c8', write: '#d17a5c', scan: '#a4b7c
 export type ActivityKind = keyof typeof activityColors
 export const chartPresets = { dusk: { mode: 'dark', background: '#121a24', water: '#182331', grid: '#28384a', major: '#435265', paper: '#1c2835', ink: '#eee9df', text: '#eee9df', muted: '#b0bac5', route: '#71879a', accent: '#d17a5c', index: '#e2a17d' } } as const
 export type ChartPreset = keyof typeof chartPresets
+
+/* Obsidian-style chart: monochrome grey nodes on near-black with faint edges.
+   Folder colouring stays available as an opt-in variant in TideAtlas. */
+export const graphPalette = {
+  background: '#161616',
+  node: '#a0a0a0',
+  nodeLabel: '#ababab',
+  edge: '#444444',
+  edgeOpacity: 0.4,
+} as const
 export function presetFor(_value: string | undefined | null): ChartPreset { return DEFAULT_PRESET }
 export function makeAppTheme(_preset: ChartPreset | (string & {})) {
   const c = chartPresets.dusk

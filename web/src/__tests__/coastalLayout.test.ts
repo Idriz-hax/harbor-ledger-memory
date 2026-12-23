@@ -110,4 +110,14 @@ describe('buildCoastalPlacement', () => {
     expect(isIndexPath('AI/index.md/archive.md')).toBe(false)
     expect(isIndexPath('AI/index-notes.md')).toBe(false)
   })
+
+  it('widens a hub field as its connection count grows', () => {
+    const group = [
+      { id: 'hub', scope: 'AI/hub.md', kind: 'file' },
+      { id: 'spoke', scope: 'AI/spoke.md', kind: 'file' },
+    ]
+    const one = buildCoastalPlacement(group, [{ source: 'hub', target: 'spoke' }], {})
+    const many = buildCoastalPlacement(group, Array.from({ length: 8 }, () => ({ source: 'hub', target: 'spoke' })), {})
+    expect(many.islands[0].radius).toBeGreaterThan(one.islands[0].radius)
+  })
 })
