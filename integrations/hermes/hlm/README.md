@@ -40,18 +40,33 @@ The plugin registers the **HLM memory provider** with Hermes:
 
 [Harbor Ledger Memory](https://github.com/Idriz-hax/harbor-ledger-memory) is a
 local-first memory server for AI agents. It turns a directory of Markdown files
-into a rebuildable memory index:
+into a rebuildable memory index — your files stay authoritative, always.
 
-- **Lexical search plus optional semantic search**, with knowledge-graph context
-  linking related notes.
-- **Folder-scoped tokens.** Give each agent or profile a token that reads only
-  the folders you allow — one agent's memory needn't be another's.
-- **Proposal/approval workflow** with a web UI, audit trail, and nightly
-  consolidation that merges duplicates instead of letting notes rot.
-- **Optional agent-private memory** (off by default) for per-profile notes that
-  stay out of the shared vault.
-- **Rebuildable by design.** Delete the index, re-scan, and your memory is
-  exactly your Markdown again. The files are authoritative, always.
+The parts people come for:
+
+- **Memory you can audit.** Every note is a Markdown file you own; the index is
+  a disposable projection you can delete and rebuild. Retrieval returns sources,
+  and retrieval quality is guarded by a committed evaluation gate (recall@k,
+  MRR) — updates can't silently regress recall.
+- **Hybrid retrieval.** Lexical search plus optional semantic similarity and
+  knowledge-graph context linking related notes. Runs fully offline; the
+  optional embedding model is the only download.
+- **Human-approved writes.** Proposals land in an approval queue with version
+  conflict detection; rejected duplicate pairs are remembered, so the same
+  proposal never nags twice.
+- **Self-tending memory.** A nightly consolidation pass proposes merges for
+  duplicate notes and clusters related notes by tag — the vault gets cleaner
+  while you sleep, with every change reviewable before it lands.
+- **Encrypted secrets at rest.** Credentials stored in the vault are encrypted
+  (AES-256-GCM) before they touch disk; the master key lives outside the vault.
+- **Per-agent privacy.** Optional agent-private memory (off by default) with
+  principal-bound tokens: agents share approved knowledge, but their private
+  notes stay private. Folder-scoped tokens bound what each agent can read.
+- **Multi-host friendly.** Run it on a home server, a NAS, or a laptop; agents
+  connect over loopback or HTTPS. Case-insensitive filesystems and
+  Syncthing-synced vaults are handled — no conflict storms from tag casing.
+- **More than one host.** The same server backs Hermes (this plugin), any MCP
+  client, and an OpenClaw plugin.
 
 ## Requirements
 
