@@ -7,7 +7,7 @@ import { api, type Activity } from './main'
 import { activityColors, graphPalette, type ActivityKind } from './appTheme'
 import { MAX_ZOOM, MIN_ZOOM, viewLevelForZoom, type GraphView, type GraphCluster } from './graphView'
 import { buildCoastalPlacement, clearPositionOverrides, isIndexPath, loadPositionOverrides, savePositionOverride, settleOneHop, type Island } from './coastalLayout'
-import { compressRadii, fcoseOptions, scatterPosition, scatterSpread, shouldRefine } from './graphLayout'
+import { compressRadii, fcoseOptions, resolveOverlaps, scatterPosition, scatterSpread, shouldRefine } from './graphLayout'
 import { LiveTraversalController, type LiveTraversalEvent } from './liveTraversal'
 import { useToast } from './ToastProvider'
 
@@ -146,6 +146,17 @@ export const relativeActivityTime = (createdAt: string, now = Date.now()) => {
   return `${days}d ago`
 }
 
+/* Nodes carry no text — identity lives in the ledger browser list and the
+   detail panel. Flat discs read as paper cut-outs, so every node gets a
+   darker rim of its own colour plus a soft underlay glow in the same hue:
+   depth and light without shadow-* (unsupported here). */
+const shadeHex = (hex: string, factor: number) => {
+  const value = parseInt(hex.slice(1), 16)
+  const channel = (shift: number) => Math.round(((value >> shift) & 255) * factor)
+  return `#${((channel(16) << 16) | (channel(8) << 8) | channel(0)).toString(16).padStart(6, '0')}`
+}
+const MONO_RIM = shadeHex(graphPalette.node, 0.62)
+
 /* Build Cytoscape stylesheet — Obsidian-style monochrome chart; node size tracks
    connection count, folder colours are an opt-in variant, and nodes carry
    no text — identity lives in the ledger browser list and the detail panel. */
@@ -153,8 +164,11 @@ const computeStyles = (small = false, folderColors = false): StylesheetJson => [
   { selector: 'node', style: {
     label: '',
     'background-color': folderColors ? 'data(color)' : graphPalette.node,
-    'border-color': folderColors ? 'data(color)' : graphPalette.node,
-    'border-width': '1.5',
+    'border-color': folderColors ? 'data(rim)' : MONO_RIM,
+    'border-width': '2',
+    'underlay-color': folderColors ? 'data(color)' : graphPalette.node,
+    'underlay-opacity': 0.22,
+    'underlay-padding': 6,
     width: small ? 'mapData(degree, 0, 24, 8, 24)' : 'mapData(degree, 0, 24, 11, 32)',
     height: small ? 'mapData(degree, 0, 24, 8, 24)' : 'mapData(degree, 0, 24, 11, 32)',
     shape: 'ellipse',
@@ -271,6 +285,7 @@ const applyView = (instance: Core, view: GraphView, layoutSeed?: string | number
       count: cluster.member_count,
       scope: cluster.scope,
        color: folderTints.get(viewGroups[index]),
+       rim: shadeHex(folderTints.get(viewGroups[index]) ?? MONO_RIM, 0.62),
        degree: degree.get(cluster.id) ?? 0,
        folder: topLevelFolder(cluster.scope),
        island: topLevelFolder(cluster.scope),
@@ -488,7 +503,9 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       /* Round the silhouette: collapse the outer tail toward the 90th-
          percentile radius before hand-placed positions are re-applied. */
       const compressed = compressRadii(instance.nodes().map(node => node.position()))
-      instance.nodes().forEach((node, index) => { node.position(compressed[index]) })
+      const radii = instance.nodes().map(node => 7 + (Math.min((node.data('degree') as number) ?? 0, 24) / 24) * 12)
+      const separated = resolveOverlaps(compressed, radii)
+      instance.nodes().forEach((node, index) => { node.position(separated[index]) })
       const pinned = loadPositionOverrides(generation)
       Object.entries(pinned).forEach(([id, position]) => {
         instance.getElementById(id).forEach(node => { node.position(position) })

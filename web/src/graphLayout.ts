@@ -82,6 +82,70 @@ export function compressRadii(points: { x: number; y: number }[], factor = RADIA
   })
 }
 
+/* fcose's nodeOverlap keeps clusters apart but at vault scale discs still
+   touch and read as overlapping mush. This post-settle pass separates any
+   pair closer than their radii plus a gap. A uniform grid keeps it linear
+   in the node count, it is deterministic (array order, golden-angle nudge
+   for coincident points), and it only nudges nodes a few pixels, so the
+   circular silhouette from compressRadii survives. */
+export const OVERLAP_GAP = 3
+
+export function resolveOverlaps(
+  points: { x: number; y: number }[],
+  radii: number[],
+  iterations = 64,
+  gap = OVERLAP_GAP,
+) {
+  if (points.length < 2) return points
+  const out = points.map(point => ({ ...point }))
+  const cell = 64
+  for (let iteration = 0; iteration < iterations; iteration += 1) {
+    const grid = new Map<string, number[]>()
+    out.forEach((point, index) => {
+      const key = `${Math.floor(point.x / cell)},${Math.floor(point.y / cell)}`
+      const bucket = grid.get(key)
+      if (bucket) bucket.push(index)
+      else grid.set(key, [index])
+    })
+    let touched = false
+    out.forEach((point, index) => {
+      const cx = Math.floor(point.x / cell)
+      const cy = Math.floor(point.y / cell)
+      for (let gx = cx - 1; gx <= cx + 1; gx += 1) {
+        for (let gy = cy - 1; gy <= cy + 1; gy += 1) {
+          for (const other of grid.get(`${gx},${gy}`) ?? []) {
+            if (other <= index) continue
+            const neighbour = out[other]
+            const dx = neighbour.x - point.x
+            const dy = neighbour.y - point.y
+            const distance = Math.hypot(dx, dy)
+            const minimum = radii[index] + radii[other] + gap
+            if (distance === 0) {
+              const angle = (index * 2.399963229728653) % (Math.PI * 2)
+              point.x -= (Math.cos(angle) * minimum) / 2
+              point.y -= (Math.sin(angle) * minimum) / 2
+              neighbour.x += (Math.cos(angle) * minimum) / 2
+              neighbour.y += (Math.sin(angle) * minimum) / 2
+              touched = true
+              continue
+            }
+            if (distance >= minimum) continue
+            const push = (minimum - distance) / distance / 2
+            point.x -= dx * push
+            point.y -= dy * push
+            neighbour.x += dx * push
+            neighbour.y += dy * push
+            touched = true
+          }
+        }
+      }
+    })
+    /* A pass that moves nothing means the clump is resolved. */
+    if (!touched) break
+  }
+  return out
+}
+
 /* Tight springs plus low repulsion pack connected notes into a dense knot;
    compressRadii then rounds the outer tail into a circular silhouette —
    close together, circular, still organic. The stop callback applies the

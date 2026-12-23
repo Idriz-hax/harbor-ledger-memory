@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compressRadii, fcoseOptions, scatterPosition, scatterSpread, shouldRefine, REFINE_MAX_NODES } from '../graphLayout'
+import { compressRadii, fcoseOptions, resolveOverlaps, scatterPosition, scatterSpread, shouldRefine, REFINE_MAX_NODES } from '../graphLayout'
 
 describe('organic refinement gate', () => {
   it('skips graphs with fewer than two nodes', () => {
@@ -128,5 +128,40 @@ describe('radial compression', () => {
   it('is deterministic', () => {
     const pts = Array.from({ length: 50 }, (_, i) => ({ x: i * 13, y: i * -7 }))
     expect(compressRadii(pts)).toEqual(compressRadii(pts))
+  })
+})
+
+describe('overlap resolution', () => {
+  it('separates touching nodes to their radii plus a gap', () => {
+    const points = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 300, y: 0 }]
+    const radii = [8, 8, 8]
+    const out = resolveOverlaps(points, radii)
+    expect(Math.hypot(out[0].x - out[1].x, out[0].y - out[1].y)).toBeGreaterThanOrEqual(19 - 1e-6)
+    /* Clear nodes are left exactly where they were. */
+    expect(out[2]).toEqual({ x: 300, y: 0 })
+    expect(resolveOverlaps(points, radii)).toEqual(out)
+  })
+
+  it('resolves coincident points deterministically', () => {
+    const points = [{ x: 5, y: 5 }, { x: 5, y: 5 }]
+    const out = resolveOverlaps(points, [8, 8])
+    expect(Math.hypot(out[0].x - out[1].x, out[0].y - out[1].y)).toBeGreaterThan(0)
+    expect(resolveOverlaps(points, [8, 8])).toEqual(out)
+  })
+
+  it('separates a dense clump so no pair overlaps', () => {
+    const points = Array.from({ length: 60 }, (_, i) => ({
+      x: (i % 8) * 4,
+      y: Math.floor(i / 8) * 4,
+    }))
+    const radii = Array.from({ length: 60 }, () => 9)
+    const out = resolveOverlaps(points, radii, 120)
+    let worst = Infinity
+    for (let i = 0; i < out.length; i += 1) {
+      for (let j = i + 1; j < out.length; j += 1) {
+        worst = Math.min(worst, Math.hypot(out[i].x - out[j].x, out[i].y - out[j].y))
+      }
+    }
+    expect(worst).toBeGreaterThanOrEqual(21 - 1e-3)
   })
 })

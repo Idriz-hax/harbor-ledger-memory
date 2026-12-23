@@ -65,7 +65,8 @@ describe('TideAtlas controls and viewport', () => {
     const node = styles.find(rule => rule.selector === 'node')?.style
     const edge = styles.find(rule => rule.selector === 'edge')?.style
     expect(node?.['background-color']).toBe('data(color)')
-    expect(node?.['border-color']).toBe('data(color)')
+    expect(node?.['border-color']).toBe('data(rim)')
+    expect(node?.['underlay-opacity']).toBe(0.22)
     expect(node?.['width']).toBe('mapData(degree, 0, 24, 11, 32)')
     expect(edge?.['line-color']).toBe('#444444')
     expect(edge?.['opacity']).toBe(0.4)
