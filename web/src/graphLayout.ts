@@ -88,7 +88,7 @@ export function compressRadii(points: { x: number; y: number }[], factor = RADIA
    in the node count, it is deterministic (array order, golden-angle nudge
    for coincident points), and it only nudges nodes a few pixels, so the
    circular silhouette from compressRadii survives. */
-export const OVERLAP_GAP = 3
+export const OVERLAP_GAP = 10
 
 export function resolveOverlaps(
   points: { x: number; y: number }[],
