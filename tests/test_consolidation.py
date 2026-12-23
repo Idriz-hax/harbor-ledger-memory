@@ -239,6 +239,74 @@ def test_existing_cluster_index_is_not_reproposed(tmp_path: Path) -> None:
     assert harness.proposals("AI/printers-cluster.md") == []
 
 
+def test_case_variant_tags_collapse_into_one_cluster(tmp_path: Path) -> None:
+    """Regression (2026-12-23): the case-twin cluster files.
+
+    Vault tags carry inconsistent casing (``Backend`` vs ``backend``).
+    Grouping on the raw tag seeded ``Backend-cluster.md`` *and*
+    ``backend-cluster.md`` — the same file on the Mac's case-insensitive
+    APFS, so Syncthing re-conflicted every 32s.  Case-variants of one
+    tag must collapse into a single cluster with one canonical filename
+    (most frequent original casing wins), while genuinely different tags
+    still get separate clusters.
+    """
+    (tmp_path / "AI").mkdir()
+    bodies = {
+        "api-notes": "The API notes cover endpoint contracts and versioning.",
+        "auth-notes": "The auth notes cover token lifetimes and refresh flows.",
+        "db-notes": "The database notes cover schema migrations and backups.",
+        "security-a": "A security note about firewall rules and port policy.",
+    }
+    tags = {
+        "api-notes": "[Backend]",
+        "auth-notes": "[backend]",
+        "db-notes": "[Backend]",
+        "security-a": "[Security]",
+    }
+    for name, body in bodies.items():
+        (tmp_path / "AI" / f"{name}.md").write_text(
+            _note_file(["type: note", "status: active", f"tags: {tags[name]}"], body),
+            encoding="utf-8",
+        )
+    harness = _Harness(tmp_path)
+
+    report = harness.service.run()
+
+    # One Backend cluster (three case-variant members) + one Security
+    # cluster would need three Security members; only Backend reaches
+    # the threshold here, so exactly one proposal.
+    assert report.clusters == 1
+    proposals = harness.proposals()
+    assert len(proposals) == 1
+    assert proposals[0].path == "AI/Backend-cluster.md"
+    data = proposals[0].proposal_data or {}
+    assert data["tag"] == "Backend"
+    assert "tags:\n- Backend" in proposals[0].content
+    assert "AI/security-a.md" not in proposals[0].content
+
+
+def test_existing_cluster_twin_is_not_reproposed(tmp_path: Path) -> None:
+    """The existing-path guard matches case-insensitively.
+
+    If ``Backend-cluster.md`` already exists in the catalog, a proposed
+    ``backend-cluster.md`` is the same file on a case-insensitive
+    filesystem and must not be seeded again.
+    """
+    _cluster_vault(tmp_path, with_cluster=True)
+    # Rename the existing cluster to the opposite casing of the tag.
+    (tmp_path / "AI" / "Printers-cluster.md").write_text(
+        (tmp_path / "AI" / "printers-cluster.md").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (tmp_path / "AI" / "printers-cluster.md").unlink()
+    harness = _Harness(tmp_path)
+
+    report = harness.service.run()
+
+    assert report.clusters == 0
+    assert harness.proposals() == []
+
+
 def test_second_run_skips_paths_with_pending_proposals(tmp_path: Path) -> None:
     _vault(tmp_path)
     harness = _Harness(tmp_path)

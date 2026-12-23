@@ -353,8 +353,14 @@ class ConsolidationService:
         self, rows: list[_Row], policy: AccessPolicy | None
     ) -> None:
         state = self._guard_state()
-        blocked = state["extra"] | state["pending"] | state["unchanged"]
-        existing_paths = set(row.path for row in rows)
+        blocked = {
+            path.lower()
+            for path in state["extra"] | state["pending"] | state["unchanged"]
+        }
+        # Case-insensitive: on a case-insensitive filesystem
+        # ``Backend-cluster.md`` and ``backend-cluster.md`` are the same
+        # file, so a proposed twin must not be seeded again.
+        existing_paths = {row.path.lower() for row in rows}
         groups: dict[tuple[str, str], list[_Row]] = {}
         for row in rows:
             raw_tags = row.frontmatter.get("tags")
@@ -362,17 +368,20 @@ class ConsolidationService:
                 continue
             for tag in cast(list[Any], raw_tags):
                 if isinstance(tag, str) and tag:
-                    groups.setdefault((row.folder, tag), []).append(row)
-        for (folder, tag), members in sorted(groups.items()):
+                    # Group on lowercased tags: ``Backend`` and
+                    # ``backend`` are the same tag, not two clusters.
+                    groups.setdefault((row.folder, tag.lower()), []).append(row)
+        for (folder, tag_key), members in sorted(groups.items()):
             if len(members) < self._cluster_min_members:
                 continue
-            cluster_path = f"{folder}/{tag}-cluster.md"
-            if cluster_path in existing_paths:
+            canonical_tag = _canonical_tag(members, tag_key)
+            cluster_path = f"{folder}/{canonical_tag}-cluster.md"
+            if cluster_path.lower() in existing_paths:
                 continue
-            if cluster_path in blocked:
+            if cluster_path.lower() in blocked:
                 self._report.skipped += 1
                 continue
-            content = self._cluster_content(tag, members)
+            content = self._cluster_content(canonical_tag, members)
             self._propose(
                 _Row(
                     path=cluster_path,
@@ -385,7 +394,7 @@ class ConsolidationService:
                 ),
                 content,
                 policy,
-                {"kind": "cluster-summary", "tag": tag},
+                {"kind": "cluster-summary", "tag": canonical_tag},
                 "clusters",
             )
 
@@ -451,6 +460,33 @@ def _render_yaml(mapping: dict[str, Any]) -> str:
         allow_unicode=True,
         width=4096,
     )
+
+
+def _canonical_tag(members: list[_Row], tag_key: str) -> str:
+    """Canonical casing for a case-variant-collapsed tag group.
+
+    Vault tags carry inconsistent casing (``Backend`` vs ``backend``).
+    The cluster filename must be identical no matter which casing
+    variant a member note carries, so the group's most frequent
+    original casing wins (ties broken by first appearance).  On a
+    case-insensitive filesystem one canonical name also means the old
+    twins collapse into a single file once the duplicates are cleaned.
+    """
+    counts: dict[str, int] = {}
+    order: list[str] = []
+    for member in members:
+        raw_tags = member.frontmatter.get("tags")
+        if not isinstance(raw_tags, list):
+            continue
+        for tag in cast(list[Any], raw_tags):
+            if isinstance(tag, str) and tag.lower() == tag_key:
+                if tag not in counts:
+                    counts[tag] = 0
+                    order.append(tag)
+                counts[tag] += 1
+    if not order:
+        return tag_key
+    return max(order, key=lambda tag: (counts[tag], -order.index(tag)))
 
 
 def _first_content_line(content: str) -> str:
