@@ -665,6 +665,43 @@ describe('TideAtlas controls and viewport', () => {
     expect(cytoscapeMock.positionFor('harbor')).toEqual({ x: 48, y: -24 })
   })
 
+  it('re-frames the view when the organic layout settles untouched', async () => {
+    localStorage.clear()
+    mockAtlas([view(2, null, [cluster('harbor', 'AI'), cluster('second', 'Projects')])])
+    render(<TideAtlas events={[]} />)
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('harbor'))
+    expect(cytoscapeMock.fitCalls).toBe(1)
+    /* The scatter-then-refine pass completed and the user never moved: the
+       settled arrangement re-frames the view so it is fully visible. */
+    cytoscapeMock.runLastLayoutStop()
+    expect(cytoscapeMock.fitCalls).toBe(2)
+  })
+
+  it('leaves the viewport alone when the user panned before the layout settled', async () => {
+    localStorage.clear()
+    mockAtlas([view(2, null, [cluster('harbor', 'AI'), cluster('second', 'Projects')])])
+    render(<TideAtlas events={[]} />)
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('harbor'))
+    expect(cytoscapeMock.fitCalls).toBe(1)
+    emitMockEvent('pan')
+    cytoscapeMock.runLastLayoutStop()
+    expect(cytoscapeMock.fitCalls).toBe(1)
+  })
+
+  it('leaves the viewport alone when the user dragged before the layout settled', async () => {
+    localStorage.clear()
+    mockAtlas([view(2, null, [cluster('harbor', 'AI'), cluster('second', 'Projects')])])
+    render(<TideAtlas events={[]} />)
+    await waitFor(() => expect(cytoscapeMock.nodeIds()).toContain('harbor'))
+    expect(cytoscapeMock.fitCalls).toBe(1)
+    const node = cytoscapeMock.node('harbor')
+    emitMockEvent('grab', { target: node })
+    node.position({ x: 48, y: -24 })
+    emitMockEvent('dragfree', { target: node })
+    cytoscapeMock.runLastLayoutStop()
+    expect(cytoscapeMock.fitCalls).toBe(1)
+  })
+
   it('ignores positions from the previous layout storage version', async () => {
     localStorage.setItem('hlm:tide-atlas:positions:level-2', JSON.stringify({ harbor: { x: 999, y: 999 } }))
     mockAtlas([view(2, null)])

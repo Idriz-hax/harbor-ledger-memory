@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fcoseOptions, shouldRefine, REFINE_MAX_NODES } from '../graphLayout'
+import { fcoseOptions, scatterPosition, scatterSpread, shouldRefine, REFINE_MAX_NODES } from '../graphLayout'
 
 describe('organic refinement gate', () => {
   it('skips graphs with fewer than two nodes', () => {
@@ -14,6 +14,30 @@ describe('organic refinement gate', () => {
 
   it('stops refining beyond the main-thread budget', () => {
     expect(shouldRefine(REFINE_MAX_NODES + 1)).toBe(false)
+  })
+})
+
+describe('organic scatter', () => {
+  it('is deterministic for the same id and seed', () => {
+    expect(scatterPosition('AI/Notes/Harbor.md', 'level-2', 900)).toEqual(scatterPosition('AI/Notes/Harbor.md', 'level-2', 900))
+  })
+
+  it('moves nodes when the seed changes', () => {
+    const seeded = scatterPosition('AI/Notes/Harbor.md', 'level-2', 900)
+    const rearranged = scatterPosition('AI/Notes/Harbor.md', 'rearrange-1', 900)
+    expect(seeded).not.toEqual(rearranged)
+  })
+
+  it('spreads deterministically across the whole box', () => {
+    const spread = scatterSpread(1600)
+    const points = Array.from({ length: 400 }, (_, index) => scatterPosition(`note-${index}.md`, 'level-2', spread))
+    points.forEach(point => {
+      expect(Math.abs(point.x)).toBeLessThanOrEqual(spread / 2)
+      expect(Math.abs(point.y)).toBeLessThanOrEqual(spread / 2)
+    })
+    expect(new Set(points.map(point => `${point.x},${point.y}`)).size).toBeGreaterThan(380)
+    expect(points.some(point => point.x < 0 && point.y < 0)).toBe(true)
+    expect(points.some(point => point.x > 0 && point.y > 0)).toBe(true)
   })
 })
 

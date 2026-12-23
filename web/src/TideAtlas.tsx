@@ -7,11 +7,11 @@ import { api, type Activity } from './main'
 import { activityColors, graphPalette, type ActivityKind } from './appTheme'
 import { MAX_ZOOM, MIN_ZOOM, viewLevelForZoom, type GraphView, type GraphCluster } from './graphView'
 import { buildCoastalPlacement, clearPositionOverrides, isIndexPath, loadPositionOverrides, savePositionOverride, settleOneHop, type Island } from './coastalLayout'
-import { fcoseOptions, shouldRefine } from './graphLayout'
+import { fcoseOptions, scatterPosition, scatterSpread, shouldRefine } from './graphLayout'
 import { LiveTraversalController, type LiveTraversalEvent } from './liveTraversal'
 import { useToast } from './ToastProvider'
 
-/* fcose refines the coastal placement into organic clusters (see graphLayout). */
+/* fcose settles the scattered nodes into organic, topology-driven clusters (see graphLayout). */
 cytoscape.use(fcose)
 
 type ViewState = { pan: { x: number; y: number }; zoom: number }
@@ -299,6 +299,9 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const fullscreenFrameRef = useRef<number | null>(null)
   const requestGenerationRef = useRef(0)
   const rearrangeNonceRef = useRef(0)
+  /* Set when the user pans, zooms or drags: the settled organic layout
+     then leaves their viewport alone instead of re-framing it. */
+  const userInteractedRef = useRef(false)
   const requestControllerRef = useRef<AbortController | null>(null)
   const traversalControllerRef = useRef<LiveTraversalController | null>(null)
   const levelDebounceRef = useRef<number | null>(null)
@@ -306,6 +309,9 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const suppressViewportHandlingRef = useRef(false)
   const pulseRef = useRef<{ cancelled: boolean; motionDisabled: boolean; eventId: number; view: GraphView; elements: ReturnType<Core['elements']>[]; timer: number | null } | null>(null)
   const draggingRef = useRef(new Set<string>())
+  /* Nodes already scattered into an organic arrangement: automatic view
+     updates keep them in place and only scatter newcomers. */
+  const arrangedNodesRef = useRef(new Set<string>())
   const restingPositionsRef = useRef<Record<string, { x: number; y: number }>>({})
   const dragSamplesRef = useRef(new Map<string, { x: number; y: number; time: number }[]>())
   const momentumFramesRef = useRef(new Map<string, number>())
@@ -379,6 +385,8 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
        levelDebounceRef.current = null
        return
      }
+     /* A real user pan/zoom — the settled layout must not steal it back. */
+     userInteractedRef.current = true
      /* Debounced level-change check: only fires if zoom is stable for 400ms. */
     if (levelDebounceRef.current !== null) window.clearTimeout(levelDebounceRef.current)
     levelDebounceRef.current = window.setTimeout(() => {
@@ -392,14 +400,30 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     }, 400)
   }, [loadView])
 
-  /* Organic refinement: the coastal placement is geometry; fcose turns link
-     density into clusters (see graphLayout). Runs a frame after the view
-     lands so the chart is interactive immediately, and only for graphs fcose
-     can settle on the main thread. Hand-placed (dragged) positions outrank
-     the simulation and are snapped back when the pass finishes. */
-  const runRefinement = useCallback((instance: Core, currentView: GraphView) => {
+  /* Organic arrangement: nodes scatter from deterministic hash noise, then
+     fcose rebuilds the layout purely from link topology, so clusters emerge
+     from who connects to whom rather than from folder geometry (see
+     graphLayout). Runs a frame after the view lands so the chart is
+     interactive immediately, and only for graphs fcose can settle on the
+     main thread. Hand-placed (dragged) positions outrank the simulation and
+     are snapped back when the pass finishes; if the user has not panned,
+     zoomed or dragged, the settled layout re-frames the view.
+
+     Scatter is per-node and once only: automatic view updates (LOD changes,
+     rescans, scope switches) keep already-arranged nodes where they are and
+     only scatter newcomers, so the chart updates in place. An explicit seed
+     (Rearrange, Reset) scatters everything into a fresh arrangement. */
+  const runRefinement = useCallback((instance: Core, currentView: GraphView, seed?: string) => {
     if (!shouldRefine(currentView.clusters.length)) return
     const generation = currentView.generation ?? `${currentView.level}:${currentView.scope ?? 'vault'}`
+    const spread = scatterSpread(currentView.clusters.length)
+    const scatterAll = seed !== undefined
+    instance.nodes().forEach(node => {
+      const id = node.id()
+      if (!scatterAll && arrangedNodesRef.current.has(id)) return
+      node.position(scatterPosition(id, seed ?? generation, spread))
+      arrangedNodesRef.current.add(id)
+    })
     const layout = instance.layout(fcoseOptions(() => {
       const pinned = loadPositionOverrides(generation)
       Object.entries(pinned).forEach(([id, position]) => {
@@ -411,9 +435,15 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
         pinned,
       )
       setIslands(islandsFromFinalPositions(instance, refined.islands))
+      if (!userInteractedRef.current) {
+        suppressViewportHandlingRef.current = true
+        instance.fit(instance.nodes(), 72)
+        syncViewport()
+        suppressViewportHandlingRef.current = false
+      }
     }))
     layout.run()
-  }, [])
+  }, [syncViewport])
 
   useEffect(() => {
     const chart = chartContainer.current
@@ -548,6 +578,7 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       const currentView = viewRef.current
       if (!currentView) return
       const generation = currentView.generation ?? `${currentView.level}:${currentView.scope ?? 'vault'}`
+      userInteractedRef.current = true
       draggingRef.current.delete(node.id())
       const samples = dragSamplesRef.current.get(node.id()) ?? []
       dragSamplesRef.current.delete(node.id())
@@ -628,21 +659,24 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   useEffect(() => {
     const instance = coreRef.current
     if (!instance || !view) return
+    /* A fresh view is a fresh arrangement: any earlier pan/zoom/drag must not
+       suppress the settle re-frame of the new organic layout. */
+    userInteractedRef.current = false
     const { placement, generation } = applyView(instance, view)
     traversalControllerRef.current?.flush()
     if (!initialWholeVaultLayoutRef.current) {
       /* The first view is the only automatic viewport adjustment. Cytoscape's
          fit emits pan/zoom events, so keep those events out of LOD handling. */
       suppressViewportHandlingRef.current = true
-       instance.fit(instance.nodes(), 72)
-       syncViewport()
+      instance.fit(instance.nodes(), 72)
+      syncViewport()
       suppressViewportHandlingRef.current = false
     }
     setIslands(placement.islands)
     restingPositionsRef.current = { ...restingPositionsRef.current, ...placement.positions }
     initialWholeVaultLayoutRef.current = true
-    /* Refine off the first paint: geometry lands first, organic clusters a
-       frame later. Cleared if the view is replaced before the pass runs. */
+    /* Scatter first, refine a frame later: geometry lands first, organic
+       clusters right after. Cleared if the view is replaced before it runs. */
     const refineTimer = window.setTimeout(() => {
       if (coreRef.current === instance) runRefinement(instance, view)
     }, 0)
@@ -797,9 +831,10 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     restingPositionsRef.current = { ...restingPositionsRef.current, ...placement.positions }
     setIslands(islandsFromFinalPositions(instance, placement.islands))
     setLayoutRevision(revision => revision + 1)
-    /* A fresh seed is only half of Rearrange: fcose re-clusters from it so the
-       result is a new organic arrangement, not the same geometry shuffled. */
-    runRefinement(instance, currentView)
+    /* The button itself is the interaction — the freshly scattered arrangement
+       should re-frame the view once fcose settles it. */
+    userInteractedRef.current = false
+    runRefinement(instance, currentView, `rearrange-${rearrangeNonceRef.current}`)
     notify({ message: 'Chart layout rearranged', severity: 'success' })
   }
   const resetChartLayout = () => {
@@ -818,6 +853,11 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     instance.fit(instance.nodes(), 72)
     syncViewport()
     suppressViewportHandlingRef.current = false
+    /* Reset restores the default arrangement: the deterministic scatter for
+       this generation, refined back into organic clusters. For graphs too
+       large to refine the coastal placement above stands as-is. */
+    userInteractedRef.current = false
+    runRefinement(instance, currentView, generation)
     notify({ message: 'Chart layout reset', severity: 'success' })
   }
   const toggleFolderColors = () => {

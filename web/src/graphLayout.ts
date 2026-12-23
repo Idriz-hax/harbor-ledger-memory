@@ -1,26 +1,45 @@
-/* Organic refinement pass over the coastal placement.
- *
- * The coastal layout is pure geometry: every top-level folder becomes a
- * sunflower island, and links are just long straight lines between islands.
- * That reads as a filing cabinet, not a memory. fcose — the Cytoscape team's
- * fast force-directed layout — runs from those island positions as seeds and
- * lets link density do the rest: densely linked notes collapse into organic
- * clusters (the Obsidian graph feel) without discarding the folder geography
- * or the user's hand-placed positions.
- *
- * The pass is deliberately capped: fcose settles synchronously on the main
- * thread, so graphs beyond REFINE_MAX_NODES keep the coastal placement until
- * a worker-backed refinement lands.
- */
+/* The memory chart arranges itself organically: nodes scatter from
+   deterministic hash noise, then fcose rebuilds the layout purely from
+   link topology, so clusters emerge from who connects to whom rather
+   than from folder geometry. The coastal placement is only the first
+   paint (and the fallback for graphs too large to refine here); the
+   scatter is what makes the settled arrangement organic, and the seed
+   keeps it stable across reloads while Rearrange re-seeds a new one. */
 
+const fnv1a = (text: string) => {
+  let hash = 2166136261
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return hash >>> 0
+}
+
+/* Initial spread only needs to be big enough that nothing starts on top
+   of anything else; fcose settles everything at its own ideal distances. */
+export const scatterSpread = (nodeCount: number) => Math.sqrt(nodeCount) * 90
+
+/* Deterministic organic scatter: every node receives a pseudo-random
+   point inside a spread-by-spread box, but the same (id, seed) always
+   lands on the same spot, so the arrangement survives reloads and
+   Rearrange produces a genuinely different one by changing the seed. */
+export const scatterPosition = (id: string, seed: string, spread: number) => {
+  const base = fnv1a(seed)
+  const ux = (fnv1a(`${id}\u0000${base}`) >>> 8) / 16777216 - 0.5
+  const uy = (fnv1a(`${id}\u0000${base ^ 0x9e3779b9}`) >>> 8) / 16777216 - 0.5
+  return { x: ux * spread, y: uy * spread }
+}
+
+/* fcose settles graphs this size on the main thread in a second or two;
+   beyond it the coastal placement stands until a worker-backed pass
+   lands. */
 export const REFINE_MAX_NODES = 6000
 
-export const shouldRefine = (nodeCount: number) =>
-  nodeCount >= 2 && nodeCount <= REFINE_MAX_NODES
+export const shouldRefine = (nodeCount: number) => nodeCount >= 2 && nodeCount <= REFINE_MAX_NODES
 
 export type AtlasLayoutOptions = {
   name: 'fcose'
-  quality: 'default'
+  quality: 'default' | 'proof'
   randomize: false
   animate: false
   nodeRepulsion: number
@@ -32,11 +51,10 @@ export type AtlasLayoutOptions = {
   stop?: () => void
 }
 
-/* Tuned for Obsidian-like communities: enough repulsion that clusters keep
-   breathing room, short ideal edges and enough gravity that loosely linked
-   notes still gather into visible groups instead of drifting to the edges.
-   randomize:false seeds from the current (coastal) positions, so the layout
-   refines the existing geography rather than exploding into a random start. */
+/* From a scattered start, moderate repulsion plus a real edge spring lets
+   connected notes pull into tight clusters while disconnected ones drift
+   to the fringe under gravity — the Obsidian shape. The stop callback
+   re-applies hand-placed positions and recomputes island outlines. */
 export const fcoseOptions = (stop?: () => void): AtlasLayoutOptions => ({
   name: 'fcose',
   quality: 'default',
