@@ -55,6 +55,11 @@ class DefaultEventSource {
 }
 Object.defineProperty(globalThis, 'EventSource', { value: DefaultEventSource, configurable: true, writable: true })
 
+/* jsdom's HTMLCanvasElement.getContext logs a "Not implemented" error on every
+   call. The motion layer probes for a 2d context when it mounts, so stub it to
+   return null silently — headless renders have no canvas surface to draw on. */
+HTMLCanvasElement.prototype.getContext = (() => null) as never
+
 afterEach(() => {
   cleanup()
   cytoscapeMock.reset()

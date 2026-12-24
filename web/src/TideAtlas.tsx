@@ -9,6 +9,7 @@ import { MAX_ZOOM, MIN_ZOOM, viewLevelForZoom, type GraphView, type GraphCluster
 import { buildCoastalPlacement, clearPositionOverrides, isIndexPath, loadPositionOverrides, savePositionOverride, settleOneHop, type Island } from './coastalLayout'
 import { compressRadii, fcoseOptions, resolveOverlaps, scatterPosition, scatterSpread, separateGroups, shouldRefine, tightenClusters } from './graphLayout'
 import { LiveTraversalController, type LiveTraversalEvent } from './liveTraversal'
+import { GraphMotionLayer } from './graphMotion'
 import { useToast } from './ToastProvider'
 
 /* fcose settles the scattered nodes into organic, topology-driven clusters (see graphLayout). */
@@ -409,6 +410,8 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
   const userInteractedRef = useRef(false)
   const requestControllerRef = useRef<AbortController | null>(null)
   const traversalControllerRef = useRef<LiveTraversalController | null>(null)
+  const motionCanvasRef = useRef<HTMLCanvasElement>(null)
+  const motionLayerRef = useRef<GraphMotionLayer | null>(null)
   const levelDebounceRef = useRef<number | null>(null)
   const initialWholeVaultLayoutRef = useRef(false)
   const suppressViewportHandlingRef = useRef(false)
@@ -759,6 +762,60 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
 
   useEffect(() => { traversalControllerRef.current?.setReducedMotion(reducedMotion) }, [reducedMotion])
 
+  /* Ambient motion layer: one canvas above the graph, one rAF loop, particles
+     travelling along links so the web reads as alive between events. */
+  useEffect(() => {
+    const canvas = motionCanvasRef.current
+    if (!canvas || typeof document === 'undefined') return
+    /* jsdom and other headless environments have no 2d context: without a
+       real one the rAF loop would spin (and starve fake-timer tests) for
+       nothing. Browsers always return a context here. */
+    if (!canvas.getContext('2d')) return
+    const layer = new GraphMotionLayer(canvas, () => coreRef.current)
+    layer.setReducedMotion(reducedMotionRef.current)
+    motionLayerRef.current = layer
+    layer.start()
+    return () => {
+      layer.stop()
+      motionLayerRef.current = null
+    }
+  }, [])
+
+  /* A traversal event is a real link being used: send a bright particle down
+     it so the viewer sees exactly which connection the activity rode. */
+  const spawnTraversalBurst = (event: LiveTraversalEvent) => {
+    const layer = motionLayerRef.current
+    const instance = coreRef.current
+    const current = viewRef.current
+    if (!layer || !instance || !current || reducedMotionRef.current) return
+    const resolve = (path?: string) => {
+      if (!path) return undefined
+      return current.clusters
+        .filter(cluster => path === cluster.scope || path.startsWith(`${cluster.scope}/`))
+        .sort((left, right) => right.scope.length - left.scope.length)[0]?.id
+    }
+    const source = resolve(event.source_path)
+    const target = resolve(event.target_path)
+    if (!source || !target) return
+    const burst = {
+      color: event.mode === 'write' ? '#e27036' : '#62e8f2',
+      alpha: 0.85,
+      width: 2.4,
+      duration: 900,
+    }
+    const edge = current.edges.find(candidate => candidate.source === source && candidate.target === target)
+    const edgeElement = edge ? instance.getElementById(edge.id) : instance.collection()
+    if (edgeElement.length) {
+      layer.spawn({ source: edgeElement.source().position(), target: edgeElement.target().position(), ...burst })
+      return
+    }
+    const sourceNode = instance.getElementById(source)
+    const targetNode = instance.getElementById(target)
+    if (sourceNode.length && targetNode.length) {
+      layer.spawn({ source: sourceNode[0].position(), target: targetNode[0].position(), ...burst })
+    }
+  }
+
   useEffect(() => { coreRef.current?.style(computeStyles(small, folderColors)) }, [small, folderColors])
 
   useEffect(() => {
@@ -779,7 +836,11 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     stream.onopen = () => setTraversalError(false)
     stream.onerror = () => setTraversalError(true)
     const onTraversal = (event: Event) => {
-      try { traversalControllerRef.current?.apply(JSON.parse((event as MessageEvent).data) as LiveTraversalEvent) } catch { /* ignore malformed events */ }
+      try {
+        const parsed = JSON.parse((event as MessageEvent).data) as LiveTraversalEvent
+        traversalControllerRef.current?.apply(parsed)
+        spawnTraversalBurst(parsed)
+      } catch { /* ignore malformed events */ }
     }
     stream.addEventListener('traversal', onTraversal)
     return () => { stream.removeEventListener('traversal', onTraversal); stream.close(); setTraversalError(false) }
@@ -1040,9 +1101,13 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
          <Paper ref={chartContainer} className="tide-atlas" sx={{ position: 'relative', height: chartHeight, width: '100vw', overflow: 'hidden', bgcolor: 'transparent', border: 0, borderRadius: 0 }}>
        {/* Cytoscape graph */}
        <Box ref={container} role="application" tabIndex={0} aria-label="Tide Atlas memory chart. Pan and zoom to explore notes." sx={{ position: 'absolute', inset: 0, cursor: 'grab', '&:active': { cursor: 'grabbing' } }} />
+       {/* Motion overlay: particles travelling along links (ambient flow and
+           traversal bursts). Pointer-transparent, above the graph, below the
+           vignette so the depth shading still darkens the periphery. */}
+       <canvas ref={motionCanvasRef} className="atlas-motion" aria-hidden style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 1 }} />
        {/* Depth vignette: darkens the chart periphery so the lit beads read
            as sitting in space rather than on a flat sheet. Pointer-transparent. */}
-       <Box aria-hidden sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', background: 'radial-gradient(ellipse at center, rgba(0,0,0,0) 42%, rgba(8,9,12,0.28) 74%, rgba(6,7,10,0.55) 100%)' }} />
+       <Box aria-hidden sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 2, background: 'radial-gradient(ellipse at center, rgba(0,0,0,0) 42%, rgba(8,9,12,0.28) 74%, rgba(6,7,10,0.55) 100%)' }} />
         {!error && view && view.clusters.length === 0 && <Box role="status" aria-live="polite"><Typography component="h2" className="atlas-empty-state">{publicGraphOnly ? 'No notes to display. Browse ledger entries.' : 'No notes to display. Browse ledger entries or rescan.'}</Typography></Box>}
        <Box className="atlas-readout" aria-label="Chart totals"><span><strong>{view?.clusters.reduce((total, cluster) => total + cluster.member_count, 0) ?? '—'}</strong> NOTES</span><i /><span><strong>{view?.edges.length ?? '—'}</strong> LINKS</span><i /><span><strong>{folderGroups.length || '—'}</strong> COLLECTIONS</span></Box>
 
