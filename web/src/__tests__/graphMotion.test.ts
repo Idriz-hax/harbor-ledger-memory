@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { AMBIENT_INTERVAL, GraphMotionLayer, MAX_PARTICLES, easeInOut, type ParticleSpawn } from '../graphMotion'
+import { AMBIENT_ACTIVE_MS, AMBIENT_INTERVAL, GraphMotionLayer, IDLE_STOP_MS, MAX_PARTICLES, easeInOut, type ParticleSpawn } from '../graphMotion'
 
 type StubCtx = {
   arcs: number
@@ -48,6 +48,15 @@ const stubCanvas = (ctx: StubCtx | null = stubContext()) => ({
   height: 0,
   getContext: () => ctx,
 }) as unknown as HTMLCanvasElement
+
+/* The activity listeners attach in start(); jsdom-free tests that start the
+   loop need a canvas that accepts them. */
+const interactiveCanvas = (ctx: StubCtx | null = stubContext()) => {
+  const canvas = stubCanvas(ctx) as unknown as Record<string, unknown>
+  canvas.addEventListener = () => undefined
+  canvas.removeEventListener = () => undefined
+  return canvas as unknown as HTMLCanvasElement
+}
 
 const point = (x: number, y: number) => ({
   position: () => ({ x, y }),
@@ -137,5 +146,44 @@ describe('GraphMotionLayer', () => {
     expect(layer.particleCount()).toBe(1)
     layer.stop()
     expect(layer.particleCount()).toBe(0)
+  })
+
+  it('pauses ambient breathing outside the activity window', () => {
+    const layer = new GraphMotionLayer(stubCanvas(), () => stubCore(3))
+    layer.ambientSpawn(AMBIENT_INTERVAL)
+    expect(layer.particleCount()).toBe(1)
+    /* Past the window the loop is heading for its idle halt: no feed. */
+    layer.ambientSpawn(AMBIENT_ACTIVE_MS + AMBIENT_INTERVAL)
+    expect(layer.particleCount()).toBe(1)
+    layer.stop()
+  })
+
+  it('halts the loop once the pool drains past the idle window and revives on activity', () => {
+    vi.stubGlobal('window', {
+      requestAnimationFrame: vi.fn(() => 1),
+      cancelAnimationFrame: vi.fn(),
+      devicePixelRatio: 1,
+    })
+    try {
+      const ctx = stubContext()
+      const layer = new GraphMotionLayer(interactiveCanvas(ctx), () => stubCore(0))
+      layer.start()
+      expect(layer.isRunning()).toBe(true)
+      const base = performance.now()
+      layer.spawn({ source: { x: 0, y: 0 }, target: { x: 100, y: 0 }, color: '#69d388', duration: 100 })
+      layer.tick(base + 1000)
+      expect(layer.isRunning()).toBe(true)
+      expect(ctx.clearRect).toHaveBeenCalled()
+      /* The particle expires and the idle window passes: the loop halts. */
+      layer.tick(base + IDLE_STOP_MS + 2000)
+      expect(layer.particleCount()).toBe(0)
+      expect(layer.isRunning()).toBe(false)
+      /* Pointer activity revives it for the next viewer. */
+      layer.noteActivity()
+      expect(layer.isRunning()).toBe(true)
+      layer.stop()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
