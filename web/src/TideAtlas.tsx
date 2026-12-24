@@ -762,8 +762,8 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
 
   useEffect(() => { traversalControllerRef.current?.setReducedMotion(reducedMotion) }, [reducedMotion])
 
-  /* Ambient motion layer: one canvas above the graph, one rAF loop, particles
-     travelling along links so the web reads as alive between events. */
+  /* Motion layer: one canvas above the graph, one rAF loop. Bursts ride the
+     exact link a traversal event used; nothing animates between events. */
   useEffect(() => {
     const canvas = motionCanvasRef.current
     if (!canvas || typeof document === 'undefined') return
@@ -1101,8 +1101,8 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
          <Paper ref={chartContainer} className="tide-atlas" sx={{ position: 'relative', height: chartHeight, width: '100vw', overflow: 'hidden', bgcolor: 'transparent', border: 0, borderRadius: 0 }}>
        {/* Cytoscape graph */}
        <Box ref={container} role="application" tabIndex={0} aria-label="Tide Atlas memory chart. Pan and zoom to explore notes." sx={{ position: 'absolute', inset: 0, cursor: 'grab', '&:active': { cursor: 'grabbing' } }} />
-       {/* Motion overlay: particles travelling along links (ambient flow and
-           traversal bursts). Pointer-transparent, above the graph, below the
+       {/* Motion overlay: a burst particle rides the exact link a traversal
+           event used. Pointer-transparent, above the graph, below the
            vignette so the depth shading still darkens the periphery. */}
        <canvas ref={motionCanvasRef} className="atlas-motion" aria-hidden style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 1 }} />
        {/* Depth vignette: darkens the chart periphery so the lit beads read
