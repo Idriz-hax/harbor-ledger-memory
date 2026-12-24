@@ -73,7 +73,7 @@ describe('TideAtlas controls and viewport', () => {
     expect(node?.['underlay-opacity']).toBe(0.22)
     expect(node?.['width']).toBe('mapData(degree, 0, 24, 11, 32)')
     expect(edge?.['line-color']).toBe('#f4f1e8')
-    expect(edge?.['opacity']).toBe(0.5)
+    expect(edge?.['opacity']).toBe(0.32)
   })
   it('sizes nodes from connection count', async () => {
     mockAtlas([{ level: 2, scope: null, generation: 'level-2', clusters: [cluster('one', 'AI'), cluster('two', 'AI'), cluster('three', 'AI')], edges: [

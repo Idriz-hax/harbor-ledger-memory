@@ -218,10 +218,12 @@ const computeStyles = (small = false, folderColors = false): StylesheetJson => [
   }},
   { selector: 'edge', style: {
     /* Links are a soft white, deliberately distinct from the coloured
-       beads, so the connection web reads clearly against the dark chart. */
+       beads, so the connection web reads clearly against the dark chart.
+       Kept faint: at 3800+ links a brighter stroke turns the dense core
+       into a white hairball. */
     'line-color': '#f4f1e8',
-    width: '1.2',
-    opacity: 0.5,
+    width: '1',
+    opacity: 0.32,
     'curve-style': 'straight',
     'line-style': 'solid',
   }},
@@ -530,7 +532,13 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
          2px border, so the collision target matches what the canvas draws. */
       const radii = instance.nodes().map(node => 7.5 + (Math.min((node.data('degree') as number) ?? 0, 24) / 24) * 10.5)
       const separated = resolveOverlaps(compressed, radii)
-      instance.nodes().forEach((node, index) => { node.position(separated[index]) })
+      /* The separation pass pushes clumps outward and smears the disc, so
+         re-compress the tail, then run a tight-gap pass that only repairs
+         whatever the compression reintroduced — the round silhouette wins
+         and overlaps stay at zero. */
+      const rounded = compressRadii(separated)
+      const final = resolveOverlaps(rounded, radii, 512, 2)
+      instance.nodes().forEach((node, index) => { node.position(final[index]) })
       const pinned = loadPositionOverrides(generation)
       Object.entries(pinned).forEach(([id, position]) => {
         instance.getElementById(id).forEach(node => { node.position(position) })
