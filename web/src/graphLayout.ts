@@ -63,19 +63,30 @@ export type AtlasLayoutOptions = {
    radius is pulled back to `factor` of its excess, so the tail collapses
    toward the boundary and the graph reads as a round mass while keeping
    its organic irregularity. Deterministic, O(n), no topology distortion
-   inside the 90% core. */
+   inside the 90% core.
+
+   The freeze line is not a perfect circle: it is a smooth wave around the
+   mean radius (BOUNDARY_WAVE), so the silhouette settles as an organic
+   hand-drawn mass — the way Obsidian's graph does — instead of a machined
+   disc. The wave depends only on the angle, so the same graph always draws
+   the same outline. */
 export const RADIAL_COMPRESSION = 0.08
+export const BOUNDARY_WAVE = 0.16
+
+export const boundaryWave = (angle: number) =>
+  Math.sin(2 * angle + 0.6) * 0.5 + Math.sin(4 * angle + 2.1) * 0.3 + Math.sin(7 * angle + 1.1) * 0.2
 
 export function compressRadii(points: { x: number; y: number }[], factor = RADIAL_COMPRESSION) {
   if (points.length < 2) return points
   const cx = points.reduce((sum, p) => sum + p.x, 0) / points.length
   const cy = points.reduce((sum, p) => sum + p.y, 0) / points.length
   const radii = points.map(p => Math.hypot(p.x - cx, p.y - cy)).sort((a, b) => a - b)
-  const boundary = radii[Math.floor(0.9 * (radii.length - 1))]
+  const base = radii[Math.floor(0.9 * (radii.length - 1))]
   return points.map(p => {
     const dx = p.x - cx
     const dy = p.y - cy
     const r = Math.hypot(dx, dy)
+    const boundary = base * (1 + BOUNDARY_WAVE * boundaryWave(Math.atan2(dy, dx)))
     if (r <= boundary) return p
     const scale = (boundary + (r - boundary) * factor) / r
     return { x: cx + dx * scale, y: cy + dy * scale }

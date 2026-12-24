@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compressRadii, fcoseOptions, resolveOverlaps, scatterPosition, scatterSpread, shouldRefine, REFINE_MAX_NODES } from '../graphLayout'
+import { compressRadii, fcoseOptions, resolveOverlaps, scatterPosition, scatterSpread, shouldRefine, REFINE_MAX_NODES, BOUNDARY_WAVE, boundaryWave } from '../graphLayout'
 
 describe('organic refinement gate', () => {
   it('skips graphs with fewer than two nodes', () => {
@@ -72,18 +72,22 @@ describe('radial compression', () => {
     expect(compressRadii(single)).toEqual(single)
   })
 
-  it('keeps every point inside the boundary radius exactly where it is', () => {
-    /* Contract: the 90th-percentile radius is the freeze line — points
-       inside it never move, points outside are pulled toward it. */
+  it('keeps every point inside the wavy boundary exactly where it is', () => {
+    /* Contract: the 90th-percentile radius modulated by boundaryWave is the
+       freeze line — points inside it never move, points outside are pulled
+       toward it but never below it. */
     const pts = Array.from({ length: 200 }, (_, i) => scatterPosition(`note-${i}.md`, 'level-2', 900))
     const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length
     const cy = pts.reduce((s, p) => s + p.y, 0) / pts.length
     const radii = pts.map(p => Math.hypot(p.x - cx, p.y - cy)).sort((a, b) => a - b)
-    const boundary = radii[Math.floor(0.9 * (radii.length - 1))]
+    const base = radii[Math.floor(0.9 * (radii.length - 1))]
     const compressed = compressRadii(pts)
     let moved = 0
     pts.forEach((p, i) => {
-      const r = Math.hypot(p.x - cx, p.y - cy)
+      const dx = p.x - cx
+      const dy = p.y - cy
+      const r = Math.hypot(dx, dy)
+      const boundary = base * (1 + BOUNDARY_WAVE * boundaryWave(Math.atan2(dy, dx)))
       if (r <= boundary) {
         expect(compressed[i]).toEqual(p)
       } else {
@@ -94,6 +98,19 @@ describe('radial compression', () => {
       }
     })
     expect(moved).toBeGreaterThan(0)
+  })
+
+  it('the wavy boundary is not a perfect circle', () => {
+    const angles = Array.from({ length: 72 }, (_, i) => (i / 72) * Math.PI * 2)
+    const waves = angles.map(boundaryWave)
+    expect(Math.max(...waves)).toBeGreaterThan(0.5)
+    expect(Math.min(...waves)).toBeLessThan(-0.5)
+    /* Smooth: neighbouring angles differ by little, no sawtooth. A sawtooth
+       of this amplitude would jump ~1.0+ per step; the wave tops out near
+       0.35. */
+    for (let i = 0; i < angles.length - 1; i += 1) {
+      expect(Math.abs(waves[i + 1] - waves[i])).toBeLessThan(0.35)
+    }
   })
 
   it('pulls a far outlier back without flipping its direction', () => {
