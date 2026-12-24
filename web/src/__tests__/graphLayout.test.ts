@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compressRadii, fcoseOptions, resolveOverlaps, scatterPosition, scatterSpread, shouldRefine, REFINE_MAX_NODES, BOUNDARY_WAVE, boundaryWave } from '../graphLayout'
+import { compressRadii, fcoseOptions, resolveOverlaps, scatterPosition, scatterSpread, shouldRefine, REFINE_MAX_NODES, BOUNDARY_WAVE, boundaryWave, tightenClusters, separateGroups } from '../graphLayout'
 
 describe('organic refinement gate', () => {
   it('skips graphs with fewer than two nodes', () => {
@@ -180,5 +180,70 @@ describe('overlap resolution', () => {
       }
     }
     expect(worst).toBeGreaterThanOrEqual(21 - 1e-3)
+  })
+})
+
+describe('tightenClusters', () => {
+  it('pulls each group toward its own centroid, leaving singletons alone', () => {
+    const nodes = [
+      { x: 0, y: 0, group: 'a' },
+      { x: 100, y: 0, group: 'a' },
+      { x: 0, y: 100, group: 'b' },
+      { x: 100, y: 100, group: 'b' },
+      { x: 500, y: 500, group: 'lonely' },
+    ]
+    const out = tightenClusters(nodes, 0.5)
+    /* Group a: centroid (50,0) — both nodes move halfway toward it. */
+    expect(out[0].x).toBeCloseTo(25)
+    expect(out[0].y).toBeCloseTo(0)
+    expect(out[1].x).toBeCloseTo(75)
+    /* Group b mirrors on x; its centroid y is 100, so y never moves. */
+    expect(out[2].x).toBeCloseTo(25)
+    expect(out[3].x).toBeCloseTo(75)
+    expect(out[2].y).toBeCloseTo(100)
+    /* Singleton group never drifts. */
+    expect(out[4]).toEqual(nodes[4])
+  })
+
+  it('shrinks inter-group spread: gaps open between knots', () => {
+    const nodes = [
+      { x: -20, y: 0, group: 'a' },
+      { x: 20, y: 0, group: 'a' },
+      { x: 200, y: 0, group: 'b' },
+      { x: 240, y: 0, group: 'b' },
+    ]
+    const before = 200 - 20
+    const out = tightenClusters(nodes, 0.5)
+    const after = out[2].x - out[1].x
+    expect(after).toBeGreaterThan(before)
+  })
+})
+
+describe('separateGroups', () => {
+  it('shifts whole groups apart until centroids clear minDist', () => {
+    const nodes = [
+      { x: 0, y: 0, group: 'a' },
+      { x: 10, y: 0, group: 'a' },
+      { x: 5, y: 0, group: 'b' },
+      { x: 15, y: 0, group: 'b' },
+    ]
+    const out = separateGroups(nodes, 200)
+    /* Centroids were 5px apart; after separation they must be >= 200. */
+    const ca = (out[0].x + out[1].x) / 2
+    const cb = (out[2].x + out[3].x) / 2
+    expect(Math.abs(cb - ca)).toBeGreaterThanOrEqual(200 - 1e-6)
+    /* Knot shapes survive: within-group offsets unchanged. */
+    expect(out[1].x - out[0].x).toBeCloseTo(10)
+    expect(out[3].x - out[2].x).toBeCloseTo(10)
+  })
+
+  it('leaves already-separated groups untouched', () => {
+    const nodes = [
+      { x: 0, y: 0, group: 'a' },
+      { x: 10, y: 0, group: 'a' },
+      { x: 500, y: 0, group: 'b' },
+      { x: 510, y: 0, group: 'b' },
+    ]
+    expect(separateGroups(nodes, 200)).toEqual(nodes)
   })
 })

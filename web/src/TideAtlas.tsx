@@ -7,7 +7,7 @@ import { api, type Activity } from './main'
 import { activityColors, graphPalette, type ActivityKind } from './appTheme'
 import { MAX_ZOOM, MIN_ZOOM, viewLevelForZoom, type GraphView, type GraphCluster } from './graphView'
 import { buildCoastalPlacement, clearPositionOverrides, isIndexPath, loadPositionOverrides, savePositionOverride, settleOneHop, type Island } from './coastalLayout'
-import { compressRadii, fcoseOptions, resolveOverlaps, scatterPosition, scatterSpread, shouldRefine } from './graphLayout'
+import { compressRadii, fcoseOptions, resolveOverlaps, scatterPosition, scatterSpread, separateGroups, shouldRefine, tightenClusters } from './graphLayout'
 import { LiveTraversalController, type LiveTraversalEvent } from './liveTraversal'
 import { useToast } from './ToastProvider'
 
@@ -220,10 +220,14 @@ const computeStyles = (small = false, folderColors = false): StylesheetJson => [
     /* Links are a soft white, deliberately distinct from the coloured
        beads, so the connection web reads clearly against the dark chart.
        Kept faint: at 3800+ links a brighter stroke turns the dense core
-       into a white hairball. */
+       into a white hairball. Long cross-cluster links fade further so the
+       empty space between knots stays clean, like Obsidian's gaps. */
     'line-color': '#f4f1e8',
     width: '1',
-    opacity: 0.32,
+    opacity: (ele: { data: (field: string) => unknown }) => {
+      const span = Number(ele.data('span') ?? 0)
+      return span > 260 ? 0.12 : 0.32
+    },
     'curve-style': 'straight',
     'line-style': 'solid',
   }},
@@ -310,6 +314,7 @@ const applyView = (instance: Core, view: GraphView, layoutSeed?: string | number
       count: cluster.member_count,
       scope: cluster.scope,
        color: folderTints.get(viewGroups[index]),
+       group: viewGroups[index],
        rim: shadeHex(folderTints.get(viewGroups[index]) ?? MONO_RIM, 0.62),
        degree: degree.get(cluster.id) ?? 0,
        folder: topLevelFolder(cluster.scope),
@@ -527,7 +532,11 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
     const layout = instance.layout(fcoseOptions(() => {
       /* Round the silhouette: collapse the outer tail toward the 90th-
          percentile radius before hand-placed positions are re-applied. */
-      const compressed = compressRadii(instance.nodes().map(node => node.position()))
+      const tightened = separateGroups(tightenClusters(
+        instance.nodes().map(node => ({ ...node.position(), group: String(node.data('group') ?? '') })),
+        0.3,
+      ))
+      const compressed = compressRadii(tightened)
       /* Mirror the rendered disc: width mapData(0,24,11,32) halved plus the
          2px border, so the collision target matches what the canvas draws. */
       const radii = instance.nodes().map(node => 7.5 + (Math.min((node.data('degree') as number) ?? 0, 24) / 24) * 10.5)
@@ -539,6 +548,13 @@ export function TideAtlas({ events, onRefresh, publicGraphOnly = false }: { even
       const rounded = compressRadii(separated)
       const final = resolveOverlaps(rounded, radii, 512, 2)
       instance.nodes().forEach((node, index) => { node.position(final[index]) })
+      /* Record link length so the edge style can fade cross-cluster spans
+         and keep the gaps between knots clean. */
+      instance.edges().forEach(edge => {
+        const source = edge.source().position()
+        const target = edge.target().position()
+        edge.data('span', Math.hypot(source.x - target.x, source.y - target.y))
+      })
       const pinned = loadPositionOverrides(generation)
       Object.entries(pinned).forEach(([id, position]) => {
         instance.getElementById(id).forEach(node => { node.position(position) })

@@ -71,10 +71,78 @@ export type AtlasLayoutOptions = {
    disc. The wave depends only on the angle, so the same graph always draws
    the same outline. */
 export const RADIAL_COMPRESSION = 0.08
-export const BOUNDARY_WAVE = 0.16
+export const BOUNDARY_WAVE = 0.10
 
 export const boundaryWave = (angle: number) =>
   Math.sin(2 * angle + 0.6) * 0.5 + Math.sin(4 * angle + 2.1) * 0.3 + Math.sin(7 * angle + 1.1) * 0.2
+
+/* Obsidian's composition is distinct knots separated by empty space; fcose
+   alone leaves the vault as one web because cross-folder links bridge every
+   gap. This post-settle pass pulls each node `factor` of the way toward the
+   centroid of its own colour group, so every folder settles as a tight knot
+   with open space between knots. Deterministic, O(n); singleton groups are
+   left alone so isolated notes never drift. */
+export function tightenClusters<T extends { x: number; y: number; group: string }>(
+  nodes: T[],
+  factor = 0.3,
+): T[] {
+  const sums = new Map<string, { sx: number; sy: number; n: number }>()
+  for (const node of nodes) {
+    const entry = sums.get(node.group) ?? { sx: 0, sy: 0, n: 0 }
+    entry.sx += node.x
+    entry.sy += node.y
+    entry.n += 1
+    sums.set(node.group, entry)
+  }
+  return nodes.map(node => {
+    const entry = sums.get(node.group)
+    if (!entry || entry.n < 2) return node
+    return { ...node, x: node.x + (entry.sx / entry.n - node.x) * factor, y: node.y + (entry.sy / entry.n - node.y) * factor }
+  })
+}
+
+/* Tightening alone leaves big folder groups' centroids stacked in the core,
+   which reads as one hairball. This pass shifts whole groups apart — every
+   node of a group moves by the same vector, so knot shapes survive — until
+   no two centroids are closer than `minDist`. O(groups^2 + nodes). */
+export function separateGroups<T extends { x: number; y: number; group: string }>(
+  nodes: T[],
+  minDist = 220,
+): T[] {
+  const centroids = new Map<string, { sx: number; sy: number; n: number }>()
+  for (const node of nodes) {
+    const entry = centroids.get(node.group) ?? { sx: 0, sy: 0, n: 0 }
+    entry.sx += node.x
+    entry.sy += node.y
+    entry.n += 1
+    centroids.set(node.group, entry)
+  }
+  const keys = [...centroids.keys()].filter(key => (centroids.get(key)?.n ?? 0) > 1)
+  const offsets = new Map<string, { dx: number; dy: number }>(keys.map(key => [key, { dx: 0, dy: 0 }]))
+  for (let i = 0; i < keys.length; i += 1) {
+    for (let j = i + 1; j < keys.length; j += 1) {
+      const a = centroids.get(keys[i])!
+      const b = centroids.get(keys[j])!
+      const ax = a.sx / a.n + offsets.get(keys[i])!.dx
+      const ay = a.sy / a.n + offsets.get(keys[i])!.dy
+      const bx = b.sx / b.n + offsets.get(keys[j])!.dx
+      const by = b.sy / b.n + offsets.get(keys[j])!.dy
+      const dx = bx - ax
+      const dy = by - ay
+      const dist = Math.hypot(dx, dy)
+      if (dist >= minDist || dist === 0) continue
+      const push = (minDist - dist) / 2 / dist
+      offsets.get(keys[i])!.dx -= dx * push
+      offsets.get(keys[i])!.dy -= dy * push
+      offsets.get(keys[j])!.dx += dx * push
+      offsets.get(keys[j])!.dy += dy * push
+    }
+  }
+  return nodes.map(node => {
+    const offset = offsets.get(node.group)
+    return offset ? { ...node, x: node.x + offset.dx, y: node.y + offset.dy } : node
+  })
+}
 
 export function compressRadii(points: { x: number; y: number }[], factor = RADIAL_COMPRESSION) {
   if (points.length < 2) return points
@@ -99,7 +167,7 @@ export function compressRadii(points: { x: number; y: number }[], factor = RADIA
    in the node count, it is deterministic (array order, golden-angle nudge
    for coincident points), and it only nudges nodes a few pixels, so the
    circular silhouette from compressRadii survives. */
-export const OVERLAP_GAP = 16
+export const OVERLAP_GAP = 6
 
 export function resolveOverlaps(
   points: { x: number; y: number }[],
@@ -166,8 +234,11 @@ export const fcoseOptions = (stop?: () => void): AtlasLayoutOptions => ({
   quality: 'default',
   randomize: false,
   animate: false,
-  nodeRepulsion: 1800,
-  idealEdgeLength: 40,
+  /* Strong repulsion between clusters, tight springs inside them: the vault
+     settles as distinct knots separated by empty space — the Obsidian
+     composition — instead of one continuous sheet. */
+  nodeRepulsion: 6000,
+  idealEdgeLength: 34,
   edgeElasticity: 0.9,
   gravity: 1,
   numIter: 1100,
