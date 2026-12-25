@@ -8,7 +8,8 @@ ip-address; that archive was reverted in `755ab34` once openclaw moved to a
 registry npm, which re-exposed the alerts).
 
 Replacements applied to the stock npm@12.2.3 bundle (2026-12-12, dependabot
-remediation — GHSA alerts for tar, glob, minimatch plus npm-audit extras):
+remediation — GHSA alerts for tar, glob, minimatch plus npm-audit extras;
+2026-12-25 — postcss-selector-parser for GHSA-67xj-gfww-g738):
 
 | package | stock | patched |
 |---|---|---|
@@ -20,6 +21,7 @@ remediation — GHSA alerts for tar, glob, minimatch plus npm-audit extras):
 | ignore-walk | 9.0.0 | 9.0.1 |
 | path-scurry | 2.0.2 | 3.0.3 |
 | @isaacs/nonrecursive-glob-match | (absent) | 1.1.0 (new dep of minimatch 11) |
+| postcss-selector-parser | 7.1.6 | 7.1.8 |
 
 Everything the patched versions require (minipass 7.1.3, lru-cache 11.5.2,
 brace-expansion 5.0.12, debug 4.4.3, @gar/promise-retry 1.0.3,
@@ -36,4 +38,4 @@ Rebuild recipe: `npm pack` each patched version, extract each over
 `@isaacs/nonrecursive-glob-match`, repack with the `package/` prefix, and
 point the `openclaw → npm` override at the result.
 
-sha256: 6a9e25341d0c7c049aba865bc1379b5421fa4fdc35abc76e5b5721982802b68b
+sha256: f20b79c8290a03c58801f95d7251fb58d5484a20af413dad31bd5eca54090f39
